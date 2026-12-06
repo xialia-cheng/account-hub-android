@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">账号中枢</string>
+    <string name="account_count">账号池 · %1$d 个账号</string>
+</resources>

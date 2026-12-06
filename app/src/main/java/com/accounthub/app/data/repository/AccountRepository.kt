@@ -1,0 +1,150 @@
+package com.accounthub.app.data.repository
+
+import androidx.room.withTransaction
+import com.accounthub.app.data.local.AccountEntity
+import com.accounthub.app.data.local.AppDatabase
+import com.accounthub.app.data.local.RequestLogEntity
+import com.accounthub.app.data.preset.appJson
+import com.accounthub.app.domain.model.Account
+import com.accounthub.app.domain.model.AuthType
+import com.accounthub.app.domain.model.BillingProbe
+import com.accounthub.app.domain.model.Category
+import com.accounthub.app.domain.model.Credentials
+import com.accounthub.app.domain.model.QuotaWindow
+import com.accounthub.app.domain.model.RelayLog
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import okhttp3.HttpUrl.Companion.toHttpUrl
+
+interface AccountRepository {
+    val accounts: Flow<List<Account>>
+    fun logs(limit: Int = 100): Flow<List<RelayLog>>
+    suspend fun find(id: String): Account?
+    suspend fun credentials(id: String): Credentials?
+    suspend fun findWithCredentials(id: String): Pair<Account, Credentials>?
+    suspend fun save(account: Account, credentials: Credentials? = null)
+    suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean
+    suspend fun updateQuotas(
+        id: String,
+        checkedAt: Long,
+        transform: suspend (Account) -> List<QuotaWindow>?,
+    )
+    suspend fun updateRelayWindows(id: String, windows: List<QuotaWindow>)
+    suspend fun delete(id: String)
+    suspend fun relayAccounts(): List<Account>
+    suspend fun log(log: RelayLog)
+    suspend fun tokensUsed(id: String, after: Long, until: Long, modelId: String?): Long
+}
+
+internal class RoomAccountRepository(private val database: AppDatabase) : AccountRepository {
+    private val accountsDao = database.accounts()
+    private val logsDao = database.logs()
+
+    override val accounts = accountsDao.observe().map { rows -> rows.map { it.toDomain() } }
+
+    override fun logs(limit: Int) = logsDao.observe(limit.coerceIn(1, 1000)).map { rows ->
+        rows.map { row ->
+            RelayLog(
+                row.traceId, row.timestamp, row.route, row.requestedAlias, row.resolvedModel,
+                row.accountId, row.latencyMs, row.promptTokens, row.completionTokens, row.statusCode,
+            )
+        }
+    }
+
+    override suspend fun find(id: String) = accountsDao.find(id)?.toDomain()
+
+    override suspend fun credentials(id: String): Credentials? =
+        accountsDao.find(id)?.let { appJson.decodeFromString<Credentials>(it.credentialsJson) }
+
+    override suspend fun findWithCredentials(id: String): Pair<Account, Credentials>? =
+        accountsDao.find(id)?.let { row ->
+            row.toDomain() to appJson.decodeFromString<Credentials>(row.credentialsJson)
+        }
+
+    override suspend fun save(account: Account, credentials: Credentials?) {
+        require(account.id.isNotBlank() && account.presetId.isNotBlank() && account.title.isNotBlank())
+        require(account.concurrencyLimit > 0)
+        require(account.requestType in setOf("standard", "agent"))
+        require(account.poolIds.all(String::isNotBlank) && (!account.relayEnabled || account.poolIds.isNotEmpty()))
+        database.withTransaction {
+            val current = accountsDao.find(account.id)
+            val stored = if (current != null && current.lastCheckedAt > account.lastCheckedAt) {
+                account.copy(lastCheckedAt = current.lastCheckedAt, quotas = current.toDomain().quotas)
+            } else {
+                account
+            }
+            accountsDao.upsert(
+                stored.toEntity(credentials?.let { appJson.encodeToString(it) } ?: current?.credentialsJson ?: "{}"),
+            )
+        }
+    }
+
+    override suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean =
+        accountsDao.replaceCredentials(id, appJson.encodeToString(expected), appJson.encodeToString(replacement)) != 0
+
+    override suspend fun updateQuotas(
+        id: String,
+        checkedAt: Long,
+        transform: suspend (Account) -> List<QuotaWindow>?,
+    ) {
+        database.withTransaction {
+            val current = accountsDao.find(id)?.toDomain() ?: return@withTransaction
+            if (checkedAt > current.lastCheckedAt) {
+                val next = transform(current) ?: return@withTransaction
+                accountsDao.updateQuotas(id, appJson.encodeToString(next), checkedAt)
+            }
+        }
+    }
+
+    override suspend fun updateRelayWindows(id: String, windows: List<QuotaWindow>) {
+        if (windows.isEmpty()) return
+        database.withTransaction {
+            val current = accountsDao.find(id)?.toDomain() ?: return@withTransaction
+            val ids = windows.map(QuotaWindow::id).toSet()
+            val merged = current.quotas.filterNot { it.id in ids } + windows
+            accountsDao.replaceQuotaWindows(id, appJson.encodeToString(merged))
+        }
+    }
+
+    override suspend fun delete(id: String) = accountsDao.delete(id)
+
+    override suspend fun relayAccounts() = accountsDao.relayAccounts().map { it.toDomain() }
+
+    override suspend fun log(log: RelayLog) {
+        database.withTransaction {
+            logsDao.insert(
+                RequestLogEntity(
+                    log.traceId, log.timestamp, log.route, log.requestedAlias, log.resolvedModel,
+                    log.accountId, log.latencyMs, log.promptTokens, log.completionTokens, log.statusCode,
+                ),
+            )
+            logsDao.prune(log.timestamp - 30L * 24 * 60 * 60 * 1000)
+        }
+    }
+
+    override suspend fun tokensUsed(id: String, after: Long, until: Long, modelId: String?): Long =
+        logsDao.tokensUsed(id, after, until, modelId)
+}
+
+internal fun normalizeBaseUrl(value: String): String {
+    if (value.isBlank()) return ""
+    val url = value.trim().toHttpUrl()
+    require(url.isHttps && url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null) {
+        "Enter an HTTPS API base URL without credentials, query or fragment"
+    }
+    return url.toString().trimEnd('/')
+}
+
+private fun Account.toEntity(credentialsJson: String) = AccountEntity(
+    id, presetId, title.trim(), category.name, authType.name, normalizeBaseUrl(baseUrl), credentialsJson,
+    planTier, expiryDateEpochMs, customNote, customGroup, popularityRank, lastCheckedAt, relayEnabled,
+    appJson.encodeToString(poolIds), appJson.encodeToString(enabledRoutes), appJson.encodeToString(modelAliases),
+    billingProbeType.name, concurrencyLimit, http400TriggersCooldown, requestType, appJson.encodeToString(quotas), appJson.encodeToString(upstreamRoutes),
+)
+
+private fun AccountEntity.toDomain() = Account(
+    id, presetId, title, Category.valueOf(category), AuthType.valueOf(authType), baseUrl,
+    planTier, expiryDateEpochMs, customNote, customGroup, popularityRank, lastCheckedAt, relayEnabled,
+    appJson.decodeFromString(poolIdsJson), appJson.decodeFromString(enabledRoutesJson), appJson.decodeFromString(modelAliasesJson),
+    BillingProbe.valueOf(billingProbeType), concurrencyLimit, http400TriggersCooldown, requestType, appJson.decodeFromString(quotasJson), appJson.decodeFromString(upstreamRoutesJson),
+)

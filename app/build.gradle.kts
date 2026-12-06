@@ -1,0 +1,59 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.ktlint)
+}
+
+android {
+    namespace = "com.accounthub.app"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.accounthub.app"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["appAuthRedirectScheme"] = "com.accounthub.app"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    packaging.resources.excludes += setOf("META-INF/NOTICE.md", "META-INF/LICENSE.md", "META-INF/INDEX.LIST")
+}
+
+kotlin {
+    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+}
+
+ksp {
+    arg("room.schemaLocation", file("schemas").path)
+}
+
+dependencies {
+    implementation(libs.activity)
+    implementation(libs.lifecycle)
+    implementation(libs.browser)
+    implementation(libs.datastore)
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    ksp(libs.room.compiler)
+    implementation(libs.coroutines)
+    implementation(libs.serialization)
+    implementation(libs.ktor.core)
+    implementation(libs.ktor.cio)
+    implementation(libs.okhttp)
+    implementation(libs.mail)
+    implementation(libs.activation)
+    implementation(libs.appauth)
+    testImplementation(libs.junit)
+    testImplementation(libs.mockwebserver)
+    androidTestImplementation(libs.androidx.test)
+    androidTestImplementation(libs.androidx.junit)
+}

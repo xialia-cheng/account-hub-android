@@ -1,0 +1,522 @@
+package com.accounthub.app.gateway
+
+import com.accounthub.app.data.preset.appJson
+import com.accounthub.app.domain.model.RelayRoute
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+
+internal class UnsupportedTranslation(message: String) : IllegalArgumentException(message)
+
+class ProtocolTranslator {
+    fun hops(from: RelayRoute, to: RelayRoute, streaming: Boolean): Int? = when {
+        from == to -> 0
+        setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.MESSAGES) -> 1
+        setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.GEMINI) -> 1
+        !streaming && setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.RESPONSES) -> 1
+        else -> null
+    }
+
+    fun request(from: RelayRoute, to: RelayRoute, body: JsonObject, model: String): JsonObject {
+        val overridden = JsonObject(body + ("model" to JsonPrimitive(model)))
+        if (from == to) return if (to == RelayRoute.GEMINI) JsonObject(body - "model") else overridden
+        return when (from to to) {
+            RelayRoute.CHAT to RelayRoute.MESSAGES -> chatToMessages(overridden)
+            RelayRoute.MESSAGES to RelayRoute.CHAT -> messagesToChat(overridden)
+            RelayRoute.CHAT to RelayRoute.RESPONSES -> chatToResponses(overridden)
+            RelayRoute.CHAT to RelayRoute.GEMINI -> GeminiTranslation.fromChat(overridden)
+            RelayRoute.GEMINI to RelayRoute.CHAT -> GeminiTranslation.toChat(overridden)
+            RelayRoute.RESPONSES to RelayRoute.CHAT -> responsesToChat(overridden)
+            else -> unsupported("Unsupported protocol conversion")
+        }
+    }
+
+    fun response(from: RelayRoute, to: RelayRoute, body: JsonObject): JsonObject {
+        if (from == to) return body
+        return when (from to to) {
+            RelayRoute.CHAT to RelayRoute.MESSAGES -> chatCompletionToMessage(body)
+            RelayRoute.MESSAGES to RelayRoute.CHAT -> messageToChatCompletion(body)
+            RelayRoute.CHAT to RelayRoute.RESPONSES -> chatCompletionToResponse(body)
+            RelayRoute.CHAT to RelayRoute.GEMINI -> GeminiTranslation.responseFromChat(body)
+            RelayRoute.GEMINI to RelayRoute.CHAT -> GeminiTranslation.responseToChat(body)
+            RelayRoute.RESPONSES to RelayRoute.CHAT -> responseToChatCompletion(body)
+            else -> unsupported("Unsupported protocol conversion")
+        }
+    }
+
+    private fun chatToMessages(body: JsonObject): JsonObject {
+        body.allow("model", "messages", "stream", "temperature", "top_p", "max_tokens", "max_completion_tokens", "tools", "stop", "stream_options")
+        val system = mutableListOf<JsonElement>()
+        val messages = mutableListOf<JsonObject>()
+        for (message in body.objects("messages")) {
+            message.allow("role", "content", "reasoning_content", "tool_calls", "tool_call_id")
+            val role = message.requiredText("role")
+            val content = when (role) {
+                "system", "developer" -> {
+                    system += chatContent(message["content"])
+                    continue
+                }
+                "tool" -> listOf(
+                    buildJsonObject {
+                        put("type", "tool_result")
+                        put("tool_use_id", message.requiredText("tool_call_id"))
+                        put("content", JsonArray(chatContent(message["content"])))
+                    },
+                )
+                "user", "assistant" -> chatMessageBlocks(message)
+                else -> unsupported("Unsupported message role")
+            }
+            val targetRole = if (role == "tool") "user" else role
+            val last = messages.lastOrNull()
+            if (last?.text("role") == targetRole) {
+                messages[messages.lastIndex] = message(targetRole, last.array("content") + content)
+            } else {
+                messages += message(targetRole, content)
+            }
+        }
+        return buildJsonObject {
+            retain(body, "model", "stream", "temperature", "top_p")
+            put("max_tokens", body["max_completion_tokens"] ?: body["max_tokens"] ?: JsonPrimitive(4096))
+            put("messages", JsonArray(messages))
+            if (system.isNotEmpty()) put("system", JsonArray(system))
+            body["stop"]?.let { put("stop_sequences", if (it is JsonArray) it else JsonArray(listOf(it))) }
+            if ("tools" in body) put("tools", JsonArray(body.objects("tools").map(::chatToolToMessages)))
+        }
+    }
+
+    private fun messagesToChat(body: JsonObject): JsonObject {
+        body.allow("model", "messages", "system", "stream", "temperature", "top_p", "max_tokens", "tools", "stop_sequences")
+        val messages = mutableListOf<JsonObject>()
+        body["system"]?.let {
+            messages += buildJsonObject {
+                put("role", "system")
+                put("content", messageText(it))
+            }
+        }
+        for (message in body.objects("messages")) {
+            message.allow("role", "content")
+            val role = message.requiredText("role")
+            val raw = message["content"]
+            if (raw is JsonPrimitive) {
+                messages += message
+                continue
+            }
+            val blocks = message.objects("content")
+            val toolResults = blocks.filter { it.text("type") == "tool_result" }
+            for (result in toolResults) {
+                result.allow("type", "tool_use_id", "content")
+                messages += buildJsonObject {
+                    put("role", "tool")
+                    put("tool_call_id", result.requiredText("tool_use_id"))
+                    put("content", messageText(result["content"]))
+                }
+            }
+            val normal = blocks - toolResults.toSet()
+            if (normal.isNotEmpty()) messages += messageBlocksToChat(role, normal)
+        }
+        return buildJsonObject {
+            retain(body, "model", "stream", "temperature", "top_p", "max_tokens")
+            put("messages", JsonArray(messages))
+            body["stop_sequences"]?.let { put("stop", it) }
+            if ("tools" in body) put("tools", JsonArray(body.objects("tools").map(::messagesToolToChat)))
+            if (body.bool("stream")) put("stream_options", buildJsonObject { put("include_usage", true) })
+        }
+    }
+
+    private fun chatToResponses(body: JsonObject): JsonObject {
+        body.allow("model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "tools", "stream")
+        val items = body.objects("messages").flatMap { message ->
+            message.allow("role", "content", "tool_calls", "tool_call_id")
+            val role = message.requiredText("role")
+            if (role == "tool") {
+                listOf(
+                    buildJsonObject {
+                        put("type", "function_call_output")
+                        put("call_id", message.requiredText("tool_call_id"))
+                        put("output", message.requiredText("content"))
+                    },
+                )
+            } else {
+                val text = message.text("content")
+                val calls = message.objects("tool_calls").map { tool ->
+                    val function = tool.requiredObject("function")
+                    buildJsonObject {
+                        put("type", "function_call")
+                        put("call_id", tool.requiredText("id"))
+                        retain(function, "name", "arguments")
+                    }
+                }
+                if (text == null && calls.isEmpty()) unsupported("Responses conversion needs text or tool calls")
+                listOfNotNull(
+                    text?.let {
+                        buildJsonObject {
+                            put("role", role)
+                            put("content", it)
+                        }
+                    },
+                ) + calls
+            }
+        }
+        return buildJsonObject {
+            retain(body, "model", "temperature", "top_p")
+            put("input", JsonArray(items))
+            (body["max_completion_tokens"] ?: body["max_tokens"])?.let { put("max_output_tokens", it) }
+            if ("tools" in body) {
+                put(
+                    "tools",
+                    JsonArray(
+                        body.objects("tools").map {
+                            if (it.text("type") != "function") unsupported("Unsupported Responses tool")
+                            JsonObject(it.requiredObject("function") + ("type" to JsonPrimitive("function")))
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun responsesToChat(body: JsonObject): JsonObject {
+        body.allow("model", "input", "instructions", "max_output_tokens", "temperature", "top_p", "stream", "tools", "store")
+        if (body.bool("store")) unsupported("Stored Responses require a native endpoint")
+        val messages = mutableListOf<JsonElement>()
+        body.text("instructions")?.let { messages += textMessage("developer", it) }
+        val input = body["input"]
+        if (input is JsonPrimitive && input.isString) {
+            messages += textMessage("user", input.content)
+        } else {
+            for (item in body.objects("input")) {
+                messages += when (item.text("type")) {
+                    null, "message" -> {
+                        item.allow("type", "role", "content")
+                        val text = item.text("content") ?: item.objects("content").joinToString("") { part ->
+                            if (part.text("type") !in setOf("input_text", "output_text")) unsupported("Responses conversion requires text")
+                            part.requiredText("text")
+                        }
+                        textMessage(item.requiredText("role"), text)
+                    }
+                    "function_call" -> buildJsonObject {
+                        put("role", "assistant")
+                        put("tool_calls", JsonArray(listOf(chatToolCall(item.requiredText("call_id"), item.requiredText("name"), item.requiredText("arguments")))))
+                    }
+                    "function_call_output" -> buildJsonObject {
+                        put("role", "tool")
+                        put("tool_call_id", item.requiredText("call_id"))
+                        put("content", item.requiredText("output"))
+                    }
+                    else -> unsupported("Unsupported Responses input item")
+                }
+            }
+        }
+        if (messages.isEmpty()) unsupported("Responses input is required")
+        return buildJsonObject {
+            retain(body, "model", "temperature", "top_p")
+            put("messages", JsonArray(messages))
+            body["max_output_tokens"]?.let { put("max_completion_tokens", it) }
+            if ("tools" in body) {
+                put(
+                    "tools",
+                    JsonArray(
+                        body.objects("tools").map {
+                            if (it.text("type") != "function") unsupported("Unsupported Responses tool")
+                            buildJsonObject {
+                                put("type", "function")
+                                put("function", JsonObject(it - "type"))
+                            }
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun chatCompletionToMessage(body: JsonObject): JsonObject {
+        val choice = body.objects("choices").singleOrNull() ?: unsupported("Expected one completion choice")
+        return buildJsonObject {
+            retain(body, "id", "model")
+            put("type", "message")
+            put("role", "assistant")
+            put("content", JsonArray(chatMessageBlocks(choice.requiredObject("message"))))
+            put("stop_reason", messagesStop(choice.text("finish_reason")))
+            put("usage", messagesUsage(Usage.from(body)))
+        }
+    }
+
+    private fun messageToChatCompletion(body: JsonObject): JsonObject =
+        completion(body, messageBlocksToChat("assistant", body.objects("content")), chatStop(body.text("stop_reason")))
+
+    private fun chatCompletionToResponse(body: JsonObject): JsonObject {
+        val choice = body.objects("choices").singleOrNull() ?: unsupported("Expected one completion choice")
+        val message = choice.requiredObject("message")
+        val output = mutableListOf<JsonElement>()
+        message.text("content")?.let {
+            output += buildJsonObject {
+                put("id", "msg_${body.requiredText("id")}")
+                put("type", "message")
+                put("status", "completed")
+                put("role", "assistant")
+                put(
+                    "content",
+                    JsonArray(
+                        listOf(
+                            buildJsonObject {
+                                put("type", "output_text")
+                                put("text", it)
+                                put("annotations", JsonArray(emptyList()))
+                            },
+                        ),
+                    ),
+                )
+            }
+        }
+        message.objects("tool_calls").forEach { tool ->
+            val id = tool.requiredText("id")
+            output += buildJsonObject {
+                put("id", "fc_$id")
+                put("type", "function_call")
+                put("call_id", id)
+                put("status", "completed")
+                retain(tool.requiredObject("function"), "name", "arguments")
+            }
+        }
+        return buildJsonObject {
+            retain(body, "id", "model")
+            put("object", "response")
+            put("status", if (choice.text("finish_reason") == "length") "incomplete" else "completed")
+            put("output", JsonArray(output))
+            put("usage", messagesUsage(Usage.from(body)))
+        }
+    }
+
+    private fun responseToChatCompletion(body: JsonObject): JsonObject {
+        val output = body.objects("output")
+        val calls = output.filter { it.text("type") == "function_call" }
+        val content = output.filter { it.text("type") == "message" }.flatMap { it.objects("content") }
+        if (output.any { it.text("type") !in setOf("message", "function_call") } || content.any { it.text("type") != "output_text" }) {
+            unsupported("Unsupported Responses output item")
+        }
+        val message = buildJsonObject {
+            put("role", "assistant")
+            put("content", content.joinToString("") { it.requiredText("text") })
+            if (calls.isNotEmpty()) {
+                put("tool_calls", JsonArray(calls.map { chatToolCall(it.requiredText("call_id"), it.requiredText("name"), it.requiredText("arguments")) }))
+            }
+        }
+        val stop = when {
+            body.text("status") == "incomplete" -> "length"
+            calls.isNotEmpty() -> "tool_calls"
+            else -> "stop"
+        }
+        return completion(body, message, stop)
+    }
+}
+
+private fun chatMessageBlocks(message: JsonObject): List<JsonElement> = buildList {
+    message.text("reasoning_content")?.let { add(block("thinking", "thinking", it)) }
+    addAll(chatContent(message["content"]))
+    message.objects("tool_calls").forEach { tool ->
+        val function = tool.requiredObject("function")
+        add(
+            buildJsonObject {
+                put("type", "tool_use")
+                put("id", tool.requiredText("id"))
+                put("name", function.requiredText("name"))
+                put("input", parseObject(function.requiredText("arguments")))
+            },
+        )
+    }
+}
+
+private fun chatContent(content: JsonElement?): List<JsonElement> = when (content) {
+    null, kotlinx.serialization.json.JsonNull -> emptyList()
+    is JsonPrimitive -> listOf(block("text", "text", content.content))
+    is JsonArray -> content.map { element ->
+        val part = element as? JsonObject ?: unsupported("Invalid content part")
+        when (part.text("type")) {
+            "text" -> part
+            "image_url" -> {
+                val image = part.requiredObject("image_url").requiredText("url")
+                buildJsonObject {
+                    put("type", "image")
+                    put(
+                        "source",
+                        buildJsonObject {
+                            if (image.startsWith("data:") && image.contains(";base64,")) {
+                                put("type", "base64")
+                                put("media_type", image.removePrefix("data:").substringBefore(';'))
+                                put("data", image.substringAfter(','))
+                            } else {
+                                put("type", "url")
+                                put("url", image)
+                            }
+                        },
+                    )
+                }
+            }
+            else -> unsupported("Unsupported content part")
+        }
+    }
+    else -> unsupported("Invalid content")
+}
+
+private fun messageBlocksToChat(role: String, parts: List<JsonObject>): JsonObject = buildJsonObject {
+    put("role", role)
+    if (parts.any { it.text("type") !in setOf("thinking", "text", "tool_use") }) unsupported("Use native Messages for non-text content")
+    if (parts.any { it.text("type") == "thinking" && it.text("signature") != null }) unsupported("Signed thinking needs a native Messages route")
+    val text = parts.filter { it.text("type") == "text" }.joinToString("") { it.requiredText("text") }
+    put("content", text)
+    val thinking = parts.filter { it.text("type") == "thinking" }.joinToString("") { it.requiredText("thinking") }
+    if (thinking.isNotEmpty()) put("reasoning_content", thinking)
+    val calls = parts.filter { it.text("type") == "tool_use" }
+    if (calls.isNotEmpty()) {
+        put("tool_calls", JsonArray(calls.map { chatToolCall(it.requiredText("id"), it.requiredText("name"), it.requiredObject("input").toString()) }))
+    }
+}
+
+private fun messageText(content: JsonElement?): String = when (content) {
+    is JsonPrimitive -> content.content
+    is JsonArray -> content.joinToString("") {
+        val part = it as? JsonObject ?: unsupported("Invalid content block")
+        if (part.text("type") != "text") unsupported("Use native Messages for non-text content")
+        part.requiredText("text")
+    }
+    else -> unsupported("Missing text content")
+}
+
+private fun message(role: String, content: List<JsonElement>) = buildJsonObject {
+    put("role", role)
+    put("content", JsonArray(content))
+}
+
+private fun textMessage(role: String, text: String) = buildJsonObject {
+    put("role", role)
+    put("content", text)
+}
+
+private fun chatToolToMessages(tool: JsonObject): JsonObject {
+    if (tool.text("type") != "function") unsupported("Unsupported tool type")
+    val function = tool.requiredObject("function")
+    function.allow("name", "description", "parameters")
+    return buildJsonObject {
+        put("name", function.requiredText("name"))
+        retain(function, "description")
+        put("input_schema", function["parameters"] ?: buildJsonObject { put("type", "object") })
+    }
+}
+
+private fun messagesToolToChat(tool: JsonObject): JsonObject {
+    tool.allow("name", "description", "input_schema")
+    return buildJsonObject {
+        put("type", "function")
+        put(
+            "function",
+            buildJsonObject {
+                put("name", tool.requiredText("name"))
+                retain(tool, "description")
+                put("parameters", tool.requiredObject("input_schema"))
+            },
+        )
+    }
+}
+
+internal fun completion(body: JsonObject, message: JsonObject, stop: String) = buildJsonObject {
+    retain(body, "id", "model")
+    put("object", "chat.completion")
+    put("created", body["created_at"] ?: JsonPrimitive(System.currentTimeMillis() / 1000))
+    put(
+        "choices",
+        JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("index", 0)
+                    put("message", message)
+                    put("finish_reason", stop)
+                },
+            ),
+        ),
+    )
+    put("usage", chatUsage(Usage.from(body)))
+}
+
+internal fun chatToolCall(id: String, name: String, arguments: String) = buildJsonObject {
+    put("id", id)
+    put("type", "function")
+    put(
+        "function",
+        buildJsonObject {
+            put("name", name)
+            put("arguments", arguments)
+        },
+    )
+}
+
+internal fun block(type: String, field: String, value: String) = buildJsonObject {
+    put("type", type)
+    put(field, value)
+}
+
+internal fun chatStop(stop: String?) = when (stop) {
+    "tool_use" -> "tool_calls"
+    "max_tokens" -> "length"
+    else -> "stop"
+}
+
+internal fun messagesStop(stop: String?) = when (stop) {
+    "tool_calls" -> "tool_use"
+    "length" -> "max_tokens"
+    else -> "end_turn"
+}
+
+internal data class Usage(val input: Int = 0, val output: Int = 0) {
+    fun merge(update: Usage) = Usage(maxOf(input, update.input), maxOf(output, update.output))
+
+    companion object {
+        fun from(body: JsonObject): Usage {
+            val envelope = body.obj("message") ?: body.obj("response") ?: body
+            val usage = envelope.obj("usage") ?: envelope.obj("usageMetadata") ?: return Usage()
+            return Usage(
+                usage.integer("prompt_tokens") ?: usage.integer("input_tokens") ?: usage.integer("promptTokenCount") ?: 0,
+                usage.integer("completion_tokens") ?: usage.integer("output_tokens")
+                    ?: ((usage.integer("candidatesTokenCount") ?: 0).toLong() + (usage.integer("thoughtsTokenCount") ?: 0))
+                        .coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            )
+        }
+    }
+}
+
+internal fun messagesUsage(usage: Usage) = buildJsonObject {
+    put("input_tokens", usage.input)
+    put("output_tokens", usage.output)
+}
+
+internal fun chatUsage(usage: Usage) = buildJsonObject {
+    put("prompt_tokens", usage.input)
+    put("completion_tokens", usage.output)
+    put("total_tokens", usage.input.toLong() + usage.output)
+}
+
+internal fun parseObject(data: String): JsonObject =
+    runCatching { appJson.parseToJsonElement(data) as? JsonObject }
+        .getOrNull() ?: unsupported("Expected a JSON object")
+
+internal fun JsonObject.text(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+internal fun JsonObject.bool(key: String): Boolean = (get(key) as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
+internal fun JsonObject.integer(key: String): Int? = (get(key) as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }
+internal fun JsonObject.obj(key: String): JsonObject? = get(key) as? JsonObject
+internal fun JsonObject.array(key: String): List<JsonElement> =
+    if (key in this) get(key) as? JsonArray ?: unsupported("Expected array: $key") else emptyList()
+internal fun JsonObject.objects(key: String): List<JsonObject> =
+    array(key).map { it as? JsonObject ?: unsupported("Expected object in $key") }
+internal fun JsonObject.requiredText(key: String): String = text(key) ?: unsupported("Missing field: $key")
+internal fun JsonObject.requiredObject(key: String): JsonObject = obj(key) ?: unsupported("Missing object: $key")
+internal fun JsonObject.allow(vararg fields: String) {
+    val unknown = keys - fields.toSet()
+    if (unknown.isNotEmpty()) unsupported("Native route required for fields: ${unknown.sorted().joinToString()}")
+}
+private fun kotlinx.serialization.json.JsonObjectBuilder.retain(source: JsonObject, vararg keys: String) {
+    keys.forEach { key -> source[key]?.let { put(key, it) } }
+}
+internal fun unsupported(message: String): Nothing = throw UnsupportedTranslation(message)

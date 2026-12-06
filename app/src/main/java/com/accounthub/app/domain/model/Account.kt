@@ -1,0 +1,146 @@
+package com.accounthub.app.domain.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class Category {
+    @SerialName("email")
+    EMAIL,
+
+    @SerialName("ai_chat")
+    AI_CHAT,
+
+    @SerialName("ai_code")
+    AI_CODE,
+
+    @SerialName("api")
+    API,
+}
+
+@Serializable
+enum class AuthType {
+    @SerialName("imap_app_password")
+    IMAP_APP_PASSWORD,
+
+    @SerialName("api_key")
+    API_KEY,
+
+    @SerialName("oauth2")
+    OAUTH2,
+
+    @SerialName("web_totp")
+    WEB_TOTP,
+
+    @SerialName("auto_detect")
+    AUTO_DETECT,
+
+    @SerialName("custom_api")
+    CUSTOM_API,
+}
+
+@Serializable
+enum class BillingProbe {
+    @SerialName("auto")
+    AUTO,
+
+    @SerialName("oneapi")
+    ONEAPI,
+
+    @SerialName("litellm")
+    LITELLM,
+
+    @SerialName("deepseek")
+    DEEPSEEK,
+
+    @SerialName("nanogpt")
+    NANOGPT,
+
+    @SerialName("siliconflow")
+    SILICONFLOW,
+
+    @SerialName("local")
+    LOCAL,
+}
+
+@Serializable
+enum class RelayRoute(val path: String) {
+    CHAT("/v1/chat/completions"),
+    RESPONSES("/v1/responses"),
+    MESSAGES("/v1/messages"),
+    GEMINI("/v1beta"),
+}
+
+enum class GroupBy { NONE, TIER, CUSTOM_GROUP }
+
+enum class FontScale { SMALL, DEFAULT, LARGE }
+
+data class Account(
+    val id: String,
+    val presetId: String,
+    val title: String,
+    val category: Category,
+    val authType: AuthType,
+    val baseUrl: String = "",
+    val planTier: String = "",
+    val expiryDateEpochMs: Long? = null,
+    val customNote: String = "",
+    val customGroup: String = "",
+    val popularityRank: Int = Int.MAX_VALUE,
+    val lastCheckedAt: Long = 0,
+    val relayEnabled: Boolean = false,
+    val poolIds: Set<String> = setOf("default"),
+    val enabledRoutes: Set<RelayRoute> = emptySet(),
+    val modelAliases: Map<String, String> = emptyMap(),
+    val billingProbeType: BillingProbe = BillingProbe.AUTO,
+    val concurrencyLimit: Int = 2,
+    val http400TriggersCooldown: Boolean = false,
+    val requestType: String = "standard",
+    val quotas: List<QuotaWindow> = emptyList(),
+    val upstreamRoutes: Set<RelayRoute> = emptySet(),
+)
+
+@Serializable
+data class Credentials(
+    val apiKey: String? = null,
+    val username: String? = null,
+    val password: String? = null,
+    val oauthClientId: String? = null,
+    // AppAuth AuthState includes access/refresh tokens and their expiry.
+    val oauthState: String? = null,
+    val totpSecret: String? = null,
+) {
+    override fun toString(): String = "Credentials([redacted])"
+}
+
+@Serializable
+enum class QuotaSource { LIVE, ESTIMATED }
+
+@Serializable
+data class QuotaWindow(
+    val label: String,
+    val percent: Int,
+    val estimatedTokensRemaining: Long? = null,
+    val resetAtEpochMs: Long? = null,
+    val lastObservedPercent: Int? = null,
+    val justReset: Boolean = false,
+    val confidenceSource: QuotaSource = QuotaSource.ESTIMATED,
+    val tone: String = "primary",
+    val periodMs: Long? = null,
+    val tokensPerPercent: Double? = null,
+    val id: String = label,
+    val modelId: String? = null,
+)
+
+data class RelayLog(
+    val traceId: String,
+    val timestamp: Long,
+    val route: String,
+    val requestedAlias: String,
+    val resolvedModel: String,
+    val accountId: String,
+    val latencyMs: Long,
+    val promptTokens: Int,
+    val completionTokens: Int,
+    val statusCode: Int,
+)

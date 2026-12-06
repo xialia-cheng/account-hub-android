@@ -1,0 +1,791 @@
+[
+  {
+    "id": "gmail",
+    "name": "Gmail",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 1,
+    "mail": {
+      "imapHost": "imap.gmail.com",
+      "smtpHost": "smtp.gmail.com"
+    }
+  },
+  {
+    "id": "chatgpt-codex",
+    "name": "ChatGPT / Codex",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 2,
+    "consoleUrl": "https://chatgpt.com/",
+    "tiers": [
+      "Free",
+      "Plus",
+      "Pro"
+    ],
+    "quotas": [
+      {
+        "id": "chat-3h",
+        "label": "3小时对话",
+        "periodMs": 10800000,
+        "tone": "primary"
+      },
+      {
+        "id": "codex-5h",
+        "label": "Codex · 5小时额度",
+        "periodMs": 18000000,
+        "tone": "primary"
+      },
+      {
+        "id": "codex-week",
+        "label": "Codex · 周额度",
+        "periodMs": 604800000,
+        "tone": "tertiary"
+      }
+    ]
+  },
+  {
+    "id": "claude-code",
+    "name": "Claude / Claude Code",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 3,
+    "consoleUrl": "https://claude.ai/settings/usage",
+    "tiers": [
+      "Free",
+      "Pro",
+      "Max"
+    ],
+    "quotas": [
+      {
+        "id": "5h",
+        "label": "5小时额度",
+        "periodMs": 18000000,
+        "tone": "primary"
+      },
+      {
+        "id": "week",
+        "label": "周额度",
+        "periodMs": 604800000,
+        "tone": "tertiary"
+      }
+    ]
+  },
+  {
+    "id": "outlook",
+    "name": "Outlook / Microsoft 365",
+    "category": "email",
+    "authType": "oauth2",
+    "popularityRank": 4,
+    "mail": {
+      "imapHost": "outlook.office365.com",
+      "smtpHost": "smtp.office365.com",
+      "smtpPort": 587,
+      "smtpStartTls": true
+    }
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek API",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 5,
+    "baseUrl": "https://api.deepseek.com/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "deepseek"
+  },
+  {
+    "id": "qq",
+    "name": "QQ 邮箱 / Foxmail",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 6,
+    "mail": {
+      "imapHost": "imap.qq.com",
+      "smtpHost": "smtp.qq.com"
+    }
+  },
+  {
+    "id": "antigravity",
+    "name": "Google Antigravity",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 7,
+    "consoleUrl": "https://antigravity.google/",
+    "tiers": [
+      "Free",
+      "AI Pro",
+      "AI Ultra"
+    ],
+    "quotas": [
+      {
+        "id": "5h",
+        "label": "5小时额度",
+        "periodMs": 18000000,
+        "tone": "primary"
+      },
+      {
+        "id": "week",
+        "label": "周额度",
+        "periodMs": 604800000,
+        "tone": "tertiary"
+      },
+      {
+        "id": "third-party-claude",
+        "label": "第三方 · Claude",
+        "periodMs": 604800000,
+        "tone": "secondary"
+      }
+    ]
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI API",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 8,
+    "baseUrl": "https://api.openai.com/v1",
+    "routes": [
+      "CHAT",
+      "RESPONSES"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "anthropic",
+    "name": "Anthropic API",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 9,
+    "baseUrl": "https://api.anthropic.com/v1",
+    "routes": [
+      "MESSAGES"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "gemini",
+    "name": "Gemini API",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 10,
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+    "routes": [
+      "GEMINI"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "netease-163",
+    "name": "网易 163 邮箱",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 11,
+    "mail": {
+      "imapHost": "imap.163.com",
+      "smtpHost": "smtp.163.com",
+      "imapId": true
+    }
+  },
+  {
+    "id": "netease-126",
+    "name": "网易 126 邮箱",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 12,
+    "mail": {
+      "imapHost": "imap.126.com",
+      "smtpHost": "smtp.126.com",
+      "imapId": true
+    }
+  },
+  {
+    "id": "netease-enterprise",
+    "name": "网易企业邮",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 13,
+    "mail": {
+      "imapHost": "imaphz.qiye.163.com",
+      "smtpHost": "smtphz.qiye.163.com",
+      "imapId": true
+    }
+  },
+  {
+    "id": "aliyun-mail",
+    "name": "阿里邮箱",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 14,
+    "mail": {
+      "imapHost": "imap.qiye.aliyun.com",
+      "smtpHost": "smtp.qiye.aliyun.com"
+    }
+  },
+  {
+    "id": "tencent-mail",
+    "name": "腾讯企业邮",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 15,
+    "mail": {
+      "imapHost": "imap.exmail.qq.com",
+      "smtpHost": "smtp.exmail.qq.com"
+    }
+  },
+  {
+    "id": "189-mail",
+    "name": "189 邮箱",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 16,
+    "mail": {
+      "imapHost": "imap.189.cn",
+      "smtpHost": "smtp.189.cn"
+    }
+  },
+  {
+    "id": "sina-mail",
+    "name": "新浪邮箱",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 17,
+    "mail": {
+      "imapHost": "imap.sina.com",
+      "smtpHost": "smtp.sina.com"
+    }
+  },
+  {
+    "id": "icloud",
+    "name": "iCloud 邮件",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 18,
+    "mail": {
+      "imapHost": "imap.mail.me.com",
+      "smtpHost": "smtp.mail.me.com",
+      "smtpPort": 587,
+      "smtpStartTls": true
+    }
+  },
+  {
+    "id": "yahoo",
+    "name": "Yahoo Mail",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 19,
+    "mail": {
+      "imapHost": "imap.mail.yahoo.com",
+      "smtpHost": "smtp.mail.yahoo.com"
+    }
+  },
+  {
+    "id": "proton",
+    "name": "Proton Mail",
+    "category": "email",
+    "authType": "web_totp",
+    "popularityRank": 20,
+    "consoleUrl": "https://mail.proton.me/"
+  },
+  {
+    "id": "workbuddy",
+    "name": "WorkBuddy",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 21,
+    "consoleUrl": "https://www.workbuddy.cn/"
+  },
+  {
+    "id": "codebuddy",
+    "name": "CodeBuddy",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 22,
+    "consoleUrl": "https://www.codebuddy.cn/"
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 23,
+    "consoleUrl": "https://opencode.ai/"
+  },
+  {
+    "id": "trae",
+    "name": "TRAE",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 24,
+    "consoleUrl": "https://www.trae.ai/"
+  },
+  {
+    "id": "qoder",
+    "name": "Qoder",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 25,
+    "consoleUrl": "https://qoder.com/"
+  },
+  {
+    "id": "zcode",
+    "name": "ZCode",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 26,
+    "consoleUrl": ""
+  },
+  {
+    "id": "kiro",
+    "name": "Kiro",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 27,
+    "consoleUrl": "https://kiro.dev/"
+  },
+  {
+    "id": "cursor",
+    "name": "Cursor",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 28,
+    "consoleUrl": "https://cursor.com/"
+  },
+  {
+    "id": "windsurf",
+    "name": "Windsurf",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 29,
+    "consoleUrl": "https://windsurf.com/"
+  },
+  {
+    "id": "zed",
+    "name": "Zed",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 30,
+    "consoleUrl": "https://zed.dev/"
+  },
+  {
+    "id": "copilot",
+    "name": "GitHub Copilot",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 31,
+    "consoleUrl": "https://github.com/settings/copilot"
+  },
+  {
+    "id": "lingma",
+    "name": "通义灵码",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 32,
+    "consoleUrl": ""
+  },
+  {
+    "id": "marscode",
+    "name": "MarsCode",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 33,
+    "consoleUrl": ""
+  },
+  {
+    "id": "codegeex",
+    "name": "CodeGeeX",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 34,
+    "consoleUrl": ""
+  },
+  {
+    "id": "comate",
+    "name": "文心快码 Comate",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 35,
+    "consoleUrl": ""
+  },
+  {
+    "id": "qwen-office",
+    "name": "千问办公",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 36,
+    "consoleUrl": ""
+  },
+  {
+    "id": "doubao-work",
+    "name": "豆包工作",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 37,
+    "consoleUrl": ""
+  },
+  {
+    "id": "tokenhub",
+    "name": "星辰 TokenHub",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 38,
+    "baseUrl": "https://ai.ctaigw.cn/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "dashscope",
+    "name": "阿里云百炼",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 39,
+    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "ark",
+    "name": "火山方舟",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 40,
+    "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "hunyuan",
+    "name": "腾讯混元",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 41,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "qianfan",
+    "name": "百度千帆 v2",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 42,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "modelarts",
+    "name": "ModelArts MaaS",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 43,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "jiutian",
+    "name": "中国移动九天",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 44,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "yuanjing",
+    "name": "中国联通元景",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 45,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "kimi",
+    "name": "Kimi API",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 46,
+    "baseUrl": "https://api.moonshot.cn/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "zhipu",
+    "name": "智谱开放平台",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 47,
+    "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "minimax",
+    "name": "MiniMax API",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 48,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "stepfun",
+    "name": "阶跃星辰",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 49,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "yi",
+    "name": "零一万物",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 50,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "baichuan",
+    "name": "百川",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 51,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "spark",
+    "name": "讯飞星火",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 52,
+    "baseUrl": "",
+    "routes": [],
+    "probe": "local"
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 53,
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "modelscope",
+    "name": "魔搭社区",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 54,
+    "baseUrl": "https://api-inference.modelscope.cn/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "groq",
+    "name": "Groq",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 55,
+    "baseUrl": "https://api.groq.com/openai/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "together",
+    "name": "Together AI",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 56,
+    "baseUrl": "https://api.together.xyz/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "fireworks",
+    "name": "Fireworks AI",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 57,
+    "baseUrl": "https://api.fireworks.ai/inference/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local"
+  },
+  {
+    "id": "nanogpt",
+    "name": "NanoGPT",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 58,
+    "baseUrl": "https://api.nano-gpt.com/api/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "nanogpt"
+  },
+  {
+    "id": "siliconflow",
+    "name": "硅基流动",
+    "category": "api",
+    "authType": "api_key",
+    "popularityRank": 59,
+    "baseUrl": "https://api.siliconflow.cn/v1",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "siliconflow"
+  },
+  {
+    "id": "teleagent",
+    "name": "天翼 AI / 星辰超级智能体",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 60,
+    "consoleUrl": ""
+  },
+  {
+    "id": "doubao",
+    "name": "豆包",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 61,
+    "consoleUrl": ""
+  },
+  {
+    "id": "jimeng",
+    "name": "即梦",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 62,
+    "consoleUrl": ""
+  },
+  {
+    "id": "kling",
+    "name": "可灵",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 63,
+    "consoleUrl": ""
+  },
+  {
+    "id": "vidu",
+    "name": "Vidu",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 64,
+    "consoleUrl": ""
+  },
+  {
+    "id": "grok",
+    "name": "Grok",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 65,
+    "consoleUrl": "https://grok.com/"
+  },
+  {
+    "id": "perplexity",
+    "name": "Perplexity",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 66,
+    "consoleUrl": "https://www.perplexity.ai/"
+  },
+  {
+    "id": "midjourney",
+    "name": "Midjourney",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 67,
+    "consoleUrl": ""
+  },
+  {
+    "id": "runway",
+    "name": "Runway",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 68,
+    "consoleUrl": ""
+  },
+  {
+    "id": "suno",
+    "name": "Suno",
+    "category": "ai_chat",
+    "authType": "web_totp",
+    "popularityRank": 69,
+    "consoleUrl": ""
+  },
+  {
+    "id": "oneapi",
+    "name": "One API",
+    "category": "api",
+    "authType": "auto_detect",
+    "popularityRank": 70,
+    "probe": "auto"
+  },
+  {
+    "id": "new-api",
+    "name": "New API",
+    "category": "api",
+    "authType": "auto_detect",
+    "popularityRank": 71,
+    "probe": "auto"
+  },
+  {
+    "id": "veloera",
+    "name": "Veloera",
+    "category": "api",
+    "authType": "auto_detect",
+    "popularityRank": 72,
+    "probe": "auto"
+  },
+  {
+    "id": "litellm",
+    "name": "LiteLLM Proxy",
+    "category": "api",
+    "authType": "auto_detect",
+    "popularityRank": 73,
+    "probe": "auto"
+  },
+  {
+    "id": "custom",
+    "name": "自定义 API",
+    "category": "api",
+    "authType": "auto_detect",
+    "popularityRank": 74,
+    "probe": "auto"
+  }
+]

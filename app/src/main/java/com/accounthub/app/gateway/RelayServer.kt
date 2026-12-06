@@ -1,0 +1,434 @@
+package com.accounthub.app.gateway
+
+import com.accounthub.app.data.repository.AccountRepository
+import com.accounthub.app.domain.model.QuotaWindow
+import com.accounthub.app.domain.model.RelayLog
+import com.accounthub.app.domain.model.RelayRoute
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.cio.CIO
+import io.ktor.server.cio.CIOApplicationEngine
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.response.respondBytesWriter
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.security.MessageDigest
+import java.util.UUID
+
+class RelayServer(
+    private val repository: AccountRepository,
+    httpClient: OkHttpClient,
+    private val scheduler: AccountScheduler = AccountScheduler(),
+    private val translator: ProtocolTranslator = ProtocolTranslator(),
+) {
+    private val http = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build()
+    private val lifecycle = Mutex()
+    private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+
+    @Volatile var runningPort: Int? = null
+        private set
+
+    suspend fun start(port: Int, localToken: String): Int = lifecycle.withLock {
+        require(port in 0..65535 && localToken.length >= 32)
+        val currentPort = runningPort
+        if (currentPort != null) {
+            check(port == currentPort) { "Relay already started on a different port" }
+            return@withLock currentPort
+        }
+        val engine = embeddedServer(CIO, host = "127.0.0.1", port = port) {
+            routing {
+                get("/health") { call.respondText("ok") }
+                get("/v1/models") {
+                    if (call.authorize(localToken)) call.respondModels()
+                }
+                for (route in listOf(RelayRoute.CHAT, RelayRoute.RESPONSES, RelayRoute.MESSAGES)) {
+                    post(route.path) {
+                        if (call.authorize(localToken)) relay(call, route)
+                    }
+                }
+                post("/v1beta/models/{operation}") {
+                    if (call.authorize(localToken)) relay(call, RelayRoute.GEMINI, call.parameters["operation"])
+                }
+            }
+        }
+        try {
+            withContext(Dispatchers.IO) { engine.start(wait = false) }
+            val activePort = engine.engine.resolvedConnectors().single().port
+            server = engine
+            runningPort = activePort
+            activePort
+        } catch (error: Exception) {
+            withContext(NonCancellable + Dispatchers.IO) { engine.stop(0, 1000) }
+            throw error
+        }
+    }
+
+    suspend fun stop() = lifecycle.withLock {
+        val engine = server ?: return@withLock
+        withContext(NonCancellable + Dispatchers.IO) { engine.stop(100, 2000) }
+        server = null
+        runningPort = null
+    }
+
+    private suspend fun ApplicationCall.authorize(token: String): Boolean {
+        val provided = request.headers["Authorization"]?.takeIf { it.startsWith("Bearer ", true) }?.substring(7)
+            ?: request.headers["x-api-key"] ?: request.headers["x-goog-api-key"]
+        if (provided == null || !MessageDigest.isEqual(token.toByteArray(), provided.toByteArray())) {
+            problem(401, "Invalid local gateway token")
+            return false
+        }
+        return true
+    }
+
+    private suspend fun ApplicationCall.respondModels() {
+        val pool = request.headers["x-relay-pool"] ?: "default"
+        val models = repository.relayAccounts().filter { pool in it.poolIds }.flatMap { it.modelAliases.keys }.distinct().sorted()
+        respondText(
+            buildJsonObject {
+                put("object", "list")
+                put(
+                    "data",
+                    JsonArray(
+                        models.map { model ->
+                            buildJsonObject {
+                                put("id", model)
+                                put("object", "model")
+                                put("created", 0)
+                                put("owned_by", "pocket-relay")
+                            }
+                        },
+                    ),
+                )
+            }.toString(),
+            ContentType.Application.Json,
+        )
+    }
+
+    private suspend fun relay(call: ApplicationCall, route: RelayRoute, operation: String? = null) {
+        val payload = try {
+            val body = parseObject(call.receiveBounded())
+            val gemini = if (route == RelayRoute.GEMINI) parseGemini(operation) else null
+            val alias = gemini?.first ?: body.requiredText("model")
+            require(alias.isNotBlank() && alias.length <= 256)
+            val streaming = gemini?.second ?: body.bool("stream")
+            val pool = call.request.headers["x-relay-pool"] ?: "default"
+            val affinity = call.request.headers["session_id"]?.takeIf { it.isNotBlank() && it.length <= 256 }
+                ?.let { AccountScheduler.Affinity(pool, route, alias, it) }
+            RelayPayload(body, alias, streaming, pool, affinity)
+        } catch (_: PayloadTooLarge) {
+            return call.problem(413, "Request exceeds the gateway size limit")
+        } catch (_: IllegalArgumentException) {
+            return call.problem(400, "Invalid JSON body, model or Gemini operation")
+        }
+        relayPayload(call, route, payload)
+    }
+
+    private suspend fun relayPayload(call: ApplicationCall, route: RelayRoute, payload: RelayPayload) {
+        val stateful = route == RelayRoute.RESPONSES && ("previous_response_id" in payload.body || "conversation" in payload.body)
+        if (stateful && payload.affinity == null) {
+            return call.problem(400, "Set session_id before creating a stateful Responses conversation")
+        }
+        val candidates = repository.relayAccounts().flatMap { account ->
+            if (payload.pool !in account.poolIds || route !in account.enabledRoutes ||
+                account.baseUrl.isEmpty() || account.expiryDateEpochMs?.let { it <= System.currentTimeMillis() } == true
+            ) {
+                return@flatMap emptyList()
+            }
+            val model = account.modelAliases[payload.alias] ?: payload.alias.takeIf { account.modelAliases.isEmpty() }
+                ?: return@flatMap emptyList()
+            val upstreams = account.upstreamRoutes.ifEmpty { account.enabledRoutes }
+            upstreams.mapNotNull { upstream ->
+                val hops = translator.hops(route, upstream, payload.streaming) ?: return@mapNotNull null
+                AccountScheduler.Candidate(account, upstream, hops, model)
+            }
+        }
+        val excluded = mutableSetOf<String>()
+        var last = Failure(503, "No available account in the selected pool")
+        repeat(MAX_ATTEMPTS) {
+            val lease = scheduler.acquire(candidates, payload.affinity, excluded, stateful)
+                ?: return call.problem(last.code, last.message)
+            val result = lease.use {
+                attempt(call, route, payload, lease, stateful)
+            }
+            if (result == null) return
+            last = result
+            excluded += lease.candidate.account.id
+            if (stateful || !result.retry) return call.problem(last.code, last.message)
+        }
+        call.problem(last.code, last.message)
+    }
+
+    private suspend fun attempt(
+        call: ApplicationCall,
+        route: RelayRoute,
+        payload: RelayPayload,
+        lease: AccountScheduler.Lease,
+        stateful: Boolean,
+    ): Failure? {
+        val candidate = lease.candidate
+        val account = candidate.account
+        val current = repository.findWithCredentials(account.id)
+        if (current == null || !current.first.relayEnabled || current.first.baseUrl != account.baseUrl ||
+            current.first.modelAliases != account.modelAliases || route !in current.first.enabledRoutes ||
+            payload.pool !in current.first.poolIds ||
+            candidate.route !in current.first.upstreamRoutes.ifEmpty { current.first.enabledRoutes }
+        ) {
+            return Failure(503, "Account configuration changed", true)
+        }
+        val secret = current.second.apiKey?.takeIf(String::isNotBlank)
+            ?: return Failure(503, "An enabled account is missing an API key", true)
+        val body = try {
+            val translated = translator.request(route, candidate.route, payload.body, candidate.model)
+            if (route == RelayRoute.GEMINI && candidate.route == RelayRoute.CHAT && payload.streaming) {
+                JsonObject(
+                    translated + buildJsonObject {
+                        put("stream", true)
+                        put("stream_options", buildJsonObject { put("include_usage", true) })
+                    },
+                )
+            } else {
+                translated
+            }
+        } catch (e: UnsupportedTranslation) {
+            return Failure(422, e.message ?: "Unsupported conversion", true)
+        }
+
+        val request = try {
+            Request.Builder()
+                .url(apiEndpoint(account.baseUrl, candidate.route, candidate.model, payload.streaming))
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .apply {
+                    when (candidate.route) {
+                        RelayRoute.CHAT, RelayRoute.RESPONSES -> header("Authorization", "Bearer $secret")
+                        RelayRoute.MESSAGES -> {
+                            header("x-api-key", secret)
+                            header("anthropic-version", "2023-06-01")
+                        }
+                        RelayRoute.GEMINI -> header("x-goog-api-key", secret)
+                    }
+                }.build()
+        } catch (_: IllegalArgumentException) {
+            return Failure(502, "Invalid upstream configuration", true)
+        }
+
+        val time = System.nanoTime()
+        var status = 502
+        var usage = Usage()
+        var committed = false
+        var rateWindows = emptyList<QuotaWindow>()
+        try {
+            val response = runInterruptible(Dispatchers.IO) { http.newCall(request).execute() }
+            response.use { upstream ->
+                status = upstream.code
+                if (!upstream.isSuccessful) {
+                    val cool = status in setOf(429, 403, 502, 503, 504) ||
+                        (status == 400 && account.http400TriggersCooldown)
+                    if (cool) lease.coolDown(cooldown(upstream))
+                    val retry = cool && !stateful
+                    if (retry) return Failure(status, "Upstream rejected the request", true)
+                    committed = true
+                    call.errorFrom(upstream)
+                    return null
+                }
+                rateWindows = RateLimitHeaders.read(upstream.headers, candidate.model, System.currentTimeMillis())
+                val source = upstream.body?.source() ?: return Failure(502, "Upstream returned an empty body", true)
+                if (payload.streaming) {
+                    val parser = SseReader(source)
+                    val stream = if (route == candidate.route) null else streamTranslation(candidate.route, route)
+                    val first = readFirst(parser, stream)
+                    usage = usage.merge(first.usage)
+                    committed = true
+                    lease.bind(payload.affinity)
+                    call.respondBytesWriter(ContentType.Text.EventStream, HttpStatusCode.fromValue(status)) {
+                        for (frame in first.frames) writeFully(frame.encode().encodeToByteArray())
+                        flush()
+                        while (stream?.completed != true) {
+                            val frame = runInterruptible(Dispatchers.IO) { parser.read() } ?: break
+                            usage = usage.merge(usageFrom(frame))
+                            val outgoing = stream?.consume(frame) ?: listOf(frame)
+                            for (event in outgoing) writeFully(event.encode().encodeToByteArray())
+                            if (outgoing.isNotEmpty()) flush()
+                        }
+                        if (stream != null && !stream.completed) {
+                            for (event in stream.end()) writeFully(event.encode().encodeToByteArray())
+                            flush()
+                            if (!stream.completed) throw IOException("Upstream stream ended early")
+                        }
+                    }
+                } else {
+                    val upstreamBody = runInterruptible(Dispatchers.IO) {
+                        if (source.request(MAX_RESPONSE_BYTES + 1)) throw IOException("Upstream response too large")
+                        parseObject(source.readUtf8())
+                    }
+                    usage = Usage.from(upstreamBody)
+                    val result = translator.response(candidate.route, route, upstreamBody)
+                    committed = true
+                    lease.bind(payload.affinity)
+                    call.respondText(result.toString(), ContentType.Application.Json, HttpStatusCode.fromValue(status))
+                }
+            }
+            return null
+        } catch (error: RetryableStreamError) {
+            status = error.statusCode
+            lease.coolDown(DEFAULT_COOLDOWN_MS)
+            return Failure(status, "Upstream rejected the stream before its first event", !stateful)
+        } catch (error: SocketTimeoutException) {
+            status = 504
+            if (committed) throw error
+            lease.coolDown(DEFAULT_COOLDOWN_MS)
+            return Failure(status, "Upstream timed out", !stateful)
+        } catch (error: IOException) {
+            status = 502
+            if (committed) throw error
+            lease.coolDown(DEFAULT_COOLDOWN_MS)
+            return Failure(status, "Upstream connection interrupted", !stateful)
+        } catch (error: UnsupportedTranslation) {
+            status = 502
+            if (committed) throw IOException("Upstream stream cannot be converted", error)
+            return Failure(status, "Upstream response is incompatible with this route", true)
+        } catch (error: CancellationException) {
+            status = 499
+            throw error
+        } finally {
+            val log = RelayLog(
+                UUID.randomUUID().toString(), System.currentTimeMillis(), route.path, payload.alias, candidate.model,
+                account.id, (System.nanoTime() - time) / 1_000_000, usage.input, usage.output, status,
+            )
+            withContext(NonCancellable) {
+                try {
+                    repository.log(log)
+                    repository.updateRelayWindows(account.id, rateWindows)
+                } catch (error: Exception) {
+                    // Telemetry must not replace an already committed response.
+                    System.err.println("Pocket Relay could not save request metadata: ${error.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private suspend fun readFirst(reader: SseReader, stream: StreamTranslation?): FirstFrames {
+        var usage = Usage()
+        repeat(256) {
+            val event = runInterruptible(Dispatchers.IO) { reader.read() } ?: throw IOException("No SSE event")
+            if (!event.isPing) {
+                streamErrorStatus(event)?.let { throw RetryableStreamError(it) }
+                usage = usage.merge(usageFrom(event))
+                val converted = stream?.consume(event) ?: listOf(event)
+                if (converted.isNotEmpty()) return FirstFrames(converted, usage)
+            }
+        }
+        throw IOException("Too many upstream events before first payload")
+    }
+
+    private fun streamErrorStatus(frame: SseFrame): Int? {
+        val error = runCatching { parseObject(frame.data).obj("error") }.getOrNull() ?: return null
+        error.integer("code")?.takeIf { it in setOf(403, 429, 503, 529) }?.let { return it }
+        return when (error.text("type") ?: error.text("code")) {
+            "rate_limit_error", "rate_limit_exceeded" -> 429
+            "permission_error" -> 403
+            "overloaded_error" -> 503
+            else -> null
+        }
+    }
+
+    private fun usageFrom(frame: SseFrame): Usage =
+        runCatching { Usage.from(parseObject(frame.data)) }.getOrDefault(Usage())
+
+    private suspend fun ApplicationCall.errorFrom(response: Response) {
+        val body = runInterruptible(Dispatchers.IO) {
+            response.body?.source()?.let { source ->
+                if (source.request(MAX_ERROR_BYTES + 1)) null else source.readUtf8()
+            }
+        }
+        if (body == null || runCatching { parseObject(body) }.isFailure) {
+            problem(response.code, "Upstream rejected the request")
+        } else {
+            respondText(body, ContentType.Application.Json, HttpStatusCode.fromValue(response.code))
+        }
+    }
+
+    private suspend fun ApplicationCall.receiveBounded(): String {
+        val channel = receiveChannel()
+        val buffer = ByteArray(8192)
+        val output = ByteArrayOutputStream()
+        while (true) {
+            val count = channel.readAvailable(buffer)
+            if (count == -1) break
+            if (output.size() + count > MAX_REQUEST_BYTES) throw PayloadTooLarge()
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray().decodeToString()
+    }
+
+    private suspend fun ApplicationCall.problem(code: Int, message: String) {
+        val body = buildJsonObject {
+            put("error", buildJsonObject { put("message", message) })
+        }
+        respondText(body.toString(), ContentType.Application.Json, HttpStatusCode.fromValue(code))
+    }
+
+    private fun parseGemini(operation: String?): Pair<String, Boolean> {
+        require(operation != null)
+        val model = operation.substringBeforeLast(':')
+        require(model.isNotBlank() && '/' !in model)
+        val streaming = when (operation.substringAfterLast(':')) {
+            "generateContent" -> false
+            "streamGenerateContent" -> true
+            else -> throw IllegalArgumentException("Unsupported Gemini operation")
+        }
+        return model to streaming
+    }
+
+    private fun cooldown(response: Response): Long =
+        response.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 3600)?.times(1000) ?: DEFAULT_COOLDOWN_MS
+
+    private data class FirstFrames(val frames: List<SseFrame>, val usage: Usage)
+    private data class Failure(val code: Int, val message: String, val retry: Boolean = false)
+    private data class RelayPayload(
+        val body: JsonObject,
+        val alias: String,
+        val streaming: Boolean,
+        val pool: String,
+        val affinity: AccountScheduler.Affinity?,
+    )
+    private class PayloadTooLarge : IllegalArgumentException()
+    private class RetryableStreamError(val statusCode: Int) : IOException()
+
+    private companion object {
+        const val MAX_REQUEST_BYTES = 4 * 1024 * 1024
+        const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
+        const val MAX_ERROR_BYTES = 64L * 1024
+        const val MAX_ATTEMPTS = 4
+        const val DEFAULT_COOLDOWN_MS = 30_000L
+    }
+}
