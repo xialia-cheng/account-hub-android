@@ -64,11 +64,11 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        item(key = "theme_card") {
+        item(key = "theme_card", contentType = "settings_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 0, size = 4))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 0, size = 4))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -93,11 +93,11 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "font_scale_card") {
+        item(key = "font_scale_card", contentType = "settings_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 1, size = 4))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 4))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -170,11 +170,11 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "import_guide_card") {
+        item(key = "import_guide_card", contentType = "settings_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 2, size = 4))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 2, size = 4))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -197,11 +197,11 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "security_about_card") {
+        item(key = "security_about_card", contentType = "settings_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 3, size = 4))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 3, size = 4))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {

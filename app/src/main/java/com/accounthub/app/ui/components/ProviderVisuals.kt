@@ -38,7 +38,7 @@ sealed interface BrandAsset {
     data class Vector(@param:DrawableRes val resId: Int, val drawableName: String) : BrandAsset
 }
 
-private val brandIconCache = LruCache<String, ImageBitmap>(96)
+private val brandIconCache = LruCache<String, ImageBitmap>(128)
 
 internal fun brandAssetFor(presetId: String): BrandAsset = when (presetId) {
     // Email
@@ -125,15 +125,43 @@ internal fun brandAssetFor(presetId: String): BrandAsset = when (presetId) {
     else -> BrandAsset.Vector(R.drawable.ic_brand_custom, "ic_brand_custom")
 }
 
-private fun loadAssetBitmap(context: Context, assetPath: String): ImageBitmap? {
+private val BadgeShape = RoundedCornerShape(12.dp)
+
+private fun decodeAndCacheAssetBitmap(context: Context, assetPath: String): ImageBitmap? {
     brandIconCache.get(assetPath)?.let { return it }
     val decoded = runCatching {
         context.assets.open(assetPath).use { stream ->
-            BitmapFactory.decodeStream(stream)?.asImageBitmap()
+            BitmapFactory.decodeStream(stream)?.asImageBitmap()?.apply {
+                prepareToDraw()
+            }
         }
     }.getOrNull() ?: return null
     brandIconCache.put(assetPath, decoded)
     return decoded
+}
+
+suspend fun prewarmBrandIcons(
+    context: Context,
+    presetIds: List<String>,
+    isDarkSurface: Boolean,
+) {
+    val appContext = context.applicationContext
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        presetIds.asSequence()
+            .map(::brandAssetFor)
+            .filterIsInstance<BrandAsset.Png>()
+            .map { asset ->
+                if (isDarkSurface && asset.hasDarkVariant) {
+                    "brand_icons/dark/${asset.filename}"
+                } else {
+                    "brand_icons/${asset.filename}"
+                }
+            }
+            .distinct()
+            .forEach { path ->
+                decodeAndCacheAssetBitmap(appContext, path)
+            }
+    }
 }
 
 @Composable
@@ -150,13 +178,12 @@ fun ProviderIconBadge(
         MaterialTheme.colorScheme.surfaceContainerLowest
     }
     val asset = remember(presetId) { brandAssetFor(presetId) }
-    val shape = RoundedCornerShape(12.dp)
 
     Box(
         modifier = modifier
             .size(size)
             .hubContainer(
-                shape = shape,
+                shape = BadgeShape,
                 color = containerColor,
                 borderAlpha = 0.28f,
             )
@@ -165,23 +192,27 @@ fun ProviderIconBadge(
     ) {
         when (asset) {
             is BrandAsset.Png -> {
-                val context = LocalContext.current
+                val context = LocalContext.current.applicationContext
                 val assetPath = if (isDarkSurface && asset.hasDarkVariant) {
                     "brand_icons/dark/${asset.filename}"
                 } else {
                     "brand_icons/${asset.filename}"
                 }
-                val bitmap = remember(assetPath) { loadAssetBitmap(context, assetPath) }
+                val cached = remember(assetPath) { brandIconCache.get(assetPath) }
+                val asyncBitmap = androidx.compose.runtime.produceState<ImageBitmap?>(
+                    initialValue = cached,
+                    key1 = assetPath,
+                ) {
+                    if (value == null) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            decodeAndCacheAssetBitmap(context, assetPath)
+                        }
+                    }
+                }
+                val bitmap = cached ?: asyncBitmap.value
                 if (bitmap != null) {
                     Image(
                         bitmap = bitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Image(
-                        painter = painterResource(R.drawable.ic_brand_custom),
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),

@@ -14,6 +14,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -52,7 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -70,41 +71,52 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 object HubMotion {
-    val FancyTransitionEasing = CubicBezierEasing(0.48f, 0.19f, 0.05f, 1.03f)
+    val FancyTransitionEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
     fun <T> springySpec() = spring<T>(
-        dampingRatio = 0.68f,
-        stiffness = Spring.StiffnessMediumLow,
+        dampingRatio = 0.72f,
+        stiffness = Spring.StiffnessMedium,
     )
 
     fun <T> lessSpringySpec() = spring<T>(
-        dampingRatio = 0.82f,
+        dampingRatio = 0.86f,
         stiffness = Spring.StiffnessMedium,
     )
 
     fun hubPageTransition(isForward: Boolean): ContentTransform = if (isForward) {
         slideInHorizontally(
-            animationSpec = tween(durationMillis = 380, easing = FancyTransitionEasing),
-            initialOffsetX = { fullWidth -> fullWidth / 4 },
-        ) + fadeIn(tween(durationMillis = 220, delayMillis = 50)) togetherWith
+            animationSpec = tween(durationMillis = 240, easing = FancyTransitionEasing),
+            initialOffsetX = { fullWidth -> fullWidth / 7 },
+        ) + fadeIn(tween(durationMillis = 160)) togetherWith
             slideOutHorizontally(
-                animationSpec = tween(durationMillis = 320, easing = FancyTransitionEasing),
-                targetOffsetX = { fullWidth -> -fullWidth / 5 },
-            ) + fadeOut(tween(durationMillis = 180))
+                animationSpec = tween(durationMillis = 180, easing = FancyTransitionEasing),
+                targetOffsetX = { fullWidth -> -fullWidth / 10 },
+            ) + fadeOut(tween(durationMillis = 130))
     } else {
         slideInHorizontally(
-            animationSpec = tween(durationMillis = 380, easing = FancyTransitionEasing),
-            initialOffsetX = { fullWidth -> -fullWidth / 4 },
-        ) + fadeIn(tween(durationMillis = 220, delayMillis = 50)) togetherWith
+            animationSpec = tween(durationMillis = 240, easing = FancyTransitionEasing),
+            initialOffsetX = { fullWidth -> -fullWidth / 7 },
+        ) + fadeIn(tween(durationMillis = 160)) togetherWith
             slideOutHorizontally(
-                animationSpec = tween(durationMillis = 320, easing = FancyTransitionEasing),
-                targetOffsetX = { fullWidth -> fullWidth / 5 },
-            ) + fadeOut(tween(durationMillis = 180))
+                animationSpec = tween(durationMillis = 180, easing = FancyTransitionEasing),
+                targetOffsetX = { fullWidth -> fullWidth / 10 },
+            ) + fadeOut(tween(durationMillis = 130))
     }
 }
 
 object HubShapes {
     val standaloneCard: Shape = RoundedCornerShape(22.dp)
+    private val staticSingleCard: Shape = RoundedCornerShape(20.dp)
+    private val staticFirstCard: Shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+    private val staticMiddleCard: Shape = RoundedCornerShape(4.dp)
+    private val staticLastCard: Shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+
+    fun staticByIndex(index: Int, size: Int): Shape = when {
+        size <= 1 || index < 0 -> staticSingleCard
+        index == 0 -> staticFirstCard
+        index == size - 1 -> staticLastCard
+        else -> staticMiddleCard
+    }
 
     @Composable
     fun byIndex(
@@ -169,41 +181,55 @@ fun Modifier.horizontalFadingEdge(
     edgeWidth: Dp = 20.dp,
 ): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
+    .drawWithCache {
         val widthPx = edgeWidth.toPx().coerceAtMost(size.width / 3f)
-        if (widthPx <= 0f) return@drawWithContent
-        if (scrollState.canScrollBackward) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, Color.Black),
-                    startX = 0f,
-                    endX = widthPx,
-                ),
-                topLeft = Offset.Zero,
-                size = Size(widthPx, size.height),
-                blendMode = BlendMode.DstIn,
+        val leftBrush = if (widthPx > 0f) {
+            Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.Black),
+                startX = 0f,
+                endX = widthPx,
             )
+        } else {
+            null
         }
-        if (scrollState.canScrollForward) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Black, Color.Transparent),
-                    startX = size.width - widthPx,
-                    endX = size.width,
-                ),
-                topLeft = Offset(size.width - widthPx, 0f),
-                size = Size(widthPx, size.height),
-                blendMode = BlendMode.DstIn,
+        val rightBrush = if (widthPx > 0f) {
+            Brush.horizontalGradient(
+                colors = listOf(Color.Black, Color.Transparent),
+                startX = size.width - widthPx,
+                endX = size.width,
             )
+        } else {
+            null
+        }
+        onDrawWithContent {
+            drawContent()
+            if (widthPx <= 0f) return@onDrawWithContent
+            if (scrollState.canScrollBackward && leftBrush != null) {
+                drawRect(
+                    brush = leftBrush,
+                    topLeft = Offset.Zero,
+                    size = Size(widthPx, size.height),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+            if (scrollState.canScrollForward && rightBrush != null) {
+                drawRect(
+                    brush = rightBrush,
+                    topLeft = Offset(size.width - widthPx, 0f),
+                    size = Size(widthPx, size.height),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
         }
     }
 
 @Immutable
 class HubHaptics(private val view: View) {
+    private val accessibilityManager: AccessibilityManager? =
+        view.context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+
     private fun perform(constant: Int) {
-        val manager = view.context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-        if (manager?.isTouchExplorationEnabled == true) return
+        if (accessibilityManager?.isTouchExplorationEnabled == true) return
         runCatching {
             view.performHapticFeedback(constant)
         }
@@ -229,6 +255,12 @@ fun rememberHubHaptics(): HubHaptics {
     return remember(view) { HubHaptics(view) }
 }
 
+private val ChipSelectedShape = RoundedCornerShape(16.dp)
+private val ChipIdleShape = RoundedCornerShape(13.dp)
+private val SegmentedOuterShape = RoundedCornerShape(16.dp)
+private val SegmentedItemShape = RoundedCornerShape(13.dp)
+private val LoadingBadgeShape = RoundedCornerShape(12.dp)
+
 @Composable
 fun ExpressiveChip(
     selected: Boolean,
@@ -239,12 +271,14 @@ fun ExpressiveChip(
 ) {
     val haptics = rememberHubHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val shape = rememberInteractionShape(
-        interactionSource = interactionSource,
-        idleCorner = if (selected) 16.dp else 13.dp,
-        pressedCorner = 8.dp,
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale = animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = HubMotion.lessSpringySpec(),
+        label = "chipScale",
     )
-    val containerColor by animateColorAsState(
+    val shape = if (selected) ChipSelectedShape else ChipIdleShape
+    val containerColorState = animateColorAsState(
         targetValue = if (selected) {
             MaterialTheme.colorScheme.secondaryContainer
         } else {
@@ -262,22 +296,23 @@ fun ExpressiveChip(
         animationSpec = HubMotion.lessSpringySpec(),
         label = "chipContent",
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-        } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-        },
-        animationSpec = HubMotion.lessSpringySpec(),
-        label = "chipBorder",
-    )
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+    }
 
     CompositionLocalProvider(LocalContentColor provides contentColor) {
         Row(
             modifier = modifier
+                .graphicsLayer {
+                    val s = pressScale.value
+                    scaleX = s
+                    scaleY = s
+                }
                 .defaultMinSize(minHeight = 48.dp)
                 .clip(shape)
-                .background(containerColor, shape)
+                .drawBehind { drawRect(containerColorState.value) }
                 .border(0.75.dp, borderColor, shape)
                 .clickable(
                     interactionSource = interactionSource,
@@ -316,11 +351,10 @@ fun <T> HubSegmentedControl(
     fillWidth: Boolean = false,
 ) {
     val haptics = rememberHubHaptics()
-    val outerShape = RoundedCornerShape(16.dp)
     Row(
         modifier = modifier
             .hubContainer(
-                shape = outerShape,
+                shape = SegmentedOuterShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 borderAlpha = 0.28f,
             )
@@ -330,7 +364,7 @@ fun <T> HubSegmentedControl(
     ) {
         options.forEach { option ->
             val isSelected = option == selected
-            val bgColor by animateColorAsState(
+            val bgColorState = animateColorAsState(
                 targetValue = if (isSelected) {
                     MaterialTheme.colorScheme.secondaryContainer
                 } else {
@@ -356,8 +390,8 @@ fun <T> HubSegmentedControl(
             Box(
                 modifier = itemModifier
                     .defaultMinSize(minHeight = 40.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(bgColor)
+                    .clip(SegmentedItemShape)
+                    .drawBehind { drawRect(bgColorState.value) }
                     .clickable(role = Role.Button) {
                         if (!isSelected) {
                             haptics.click()
@@ -387,12 +421,11 @@ fun ExpressiveLoadingBadge(
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
 ) {
-    val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
             .size(size)
             .hubContainer(
-                shape = shape,
+                shape = LoadingBadgeShape,
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
                 borderAlpha = 0.32f,
             ),
@@ -426,8 +459,9 @@ fun Modifier.agslEnergySheen(
 ): Modifier = composed {
     if (!active || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@composed this
     val shader = remember { RuntimeShader(ENERGY_SHEEN_AGSL) }
+    val shaderBrush = remember(shader) { ShaderBrush(shader) }
     val transition = rememberInfiniteTransition(label = "energySheen")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 6.2831855f,
         animationSpec = infiniteRepeatable(
@@ -438,9 +472,9 @@ fun Modifier.agslEnergySheen(
     )
     drawBehind {
         shader.setFloatUniform("uSize", size.width, size.height)
-        shader.setFloatUniform("uTime", phase)
+        shader.setFloatUniform("uTime", phaseState.value)
         shader.setFloatUniform("uColorA", primary.red, primary.green, primary.blue, primary.alpha)
         shader.setFloatUniform("uColorB", tertiary.red, tertiary.green, tertiary.blue, tertiary.alpha)
-        drawRect(brush = ShaderBrush(shader))
+        drawRect(brush = shaderBrush)
     }
 }

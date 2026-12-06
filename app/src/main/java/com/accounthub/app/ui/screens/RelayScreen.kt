@@ -142,11 +142,11 @@ fun RelayScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        item(key = "relay_control_card") {
+        item(key = "relay_control_card", contentType = "relay_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 0, size = 2))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 0, size = 2))
                     .agslEnergySheen(
                         active = isRunning,
                         primary = MaterialTheme.colorScheme.primary,
@@ -342,12 +342,12 @@ fun RelayScreen(
             }
         }
 
-        item(key = "config_exporter_card") {
+        item(key = "config_exporter_card", contentType = "relay_card") {
             val targetScroll = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 1, size = 2))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 2))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -453,7 +453,7 @@ fun RelayScreen(
             }
         }
 
-        item(key = "relay_logs_header") {
+        item(key = "relay_logs_header", contentType = "section_header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -477,14 +477,14 @@ fun RelayScreen(
         }
 
         if (logs.isEmpty()) {
-            item(key = "relay_logs_empty") {
+            item(key = "relay_logs_empty", contentType = "empty_card") {
                 Text(
                     text = "暂无反代请求记录。启动网关并发起本地请求后，此处会分别记录请求别名与实际计量模型。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .hubContainer(shape = HubShapes.byIndex(index = 0, size = 1))
+                        .hubContainer(shape = HubShapes.staticByIndex(index = 0, size = 1))
                         .padding(16.dp),
                 )
             }
@@ -492,10 +492,11 @@ fun RelayScreen(
             itemsIndexed(
                 items = logs,
                 key = { _, item -> item.traceId },
+                contentType = { _, _ -> "relay_log_card" },
             ) { index, log ->
                 RelayLogCard(
                     log = log,
-                    shape = HubShapes.byIndex(index = index, size = logs.size),
+                    shape = HubShapes.staticByIndex(index = index, size = logs.size),
                 )
             }
         }

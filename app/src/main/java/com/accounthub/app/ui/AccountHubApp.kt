@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.accounthub.app.domain.model.Account
@@ -52,13 +53,13 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AccountHubApp(hub: AccountHubViewModel) {
     val state by hub.state.collectAsStateWithLifecycle()
-    val logs by hub.logs.collectAsStateWithLifecycle()
     val presetsById = remember(hub.presets) { hub.presets.associateBy { it.id } }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberHubHaptics()
     val snackbarHostState = remember { SnackbarHostState() }
+    val pageStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
     var destination by remember { mutableStateOf(HubDestination.ACCOUNTS) }
     var searchExpanded by remember { mutableStateOf(false) }
@@ -138,6 +139,15 @@ fun AccountHubApp(hub: AccountHubViewModel) {
         themePreference = state.theme,
         fontScale = state.fontScale,
     ) {
+        val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        LaunchedEffect(hub.presets, isDarkSurface) {
+            com.accounthub.app.ui.components.prewarmBrandIcons(
+                context = context,
+                presetIds = hub.presets.map { it.id },
+                isDarkSurface = isDarkSurface,
+            )
+        }
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.surface,
@@ -183,80 +193,85 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 },
                 label = "hubDestination",
             ) { page ->
-                when (page) {
-                    HubDestination.ACCOUNTS -> AccountsScreen(
-                        state = state,
-                        presetsById = presetsById,
-                        onSelectCategory = hub::setCategory,
-                        onSelectProvider = hub::setProvider,
-                        onSelectGrouping = hub::setGrouping,
-                        onClearFilters = {
-                            hub.setCategory(null)
-                            hub.setProvider(null)
-                            hub.setSearch("")
-                            searchExpanded = false
-                        },
-                        onAddAccount = {
-                            editingAccount = null
-                            showEditor = true
-                        },
-                        onEditAccount = { account ->
-                            editingAccount = account
-                            showEditor = true
-                        },
-                        onDeleteAccount = { account -> hub.delete(account.id) },
-                        onProbeAccount = { account, discover -> hub.probe(account.id, discover) },
-                        onApplyDiscoveredRoutes = { account, routes ->
-                            hub.save(account.copy(upstreamRoutes = routes))
-                            scope.launch { snackbarHostState.showSnackbar("已更新上游原生协议") }
-                        },
-                        onRecordManualQuota = { account -> manualQuotaAccount = account },
-                        onOpenTotp = { account -> totpAccount = account },
-                        onEstimateBalance = { account -> balanceEstimateAccount = account },
-                        onOpenConsole = ::openConsole,
-                    )
+                pageStateHolder.SaveableStateProvider(key = page.name) {
+                    when (page) {
+                        HubDestination.ACCOUNTS -> AccountsScreen(
+                            state = state,
+                            presetsById = presetsById,
+                            onSelectCategory = hub::setCategory,
+                            onSelectProvider = hub::setProvider,
+                            onSelectGrouping = hub::setGrouping,
+                            onClearFilters = {
+                                hub.setCategory(null)
+                                hub.setProvider(null)
+                                hub.setSearch("")
+                                searchExpanded = false
+                            },
+                            onAddAccount = {
+                                editingAccount = null
+                                showEditor = true
+                            },
+                            onEditAccount = { account ->
+                                editingAccount = account
+                                showEditor = true
+                            },
+                            onDeleteAccount = { account -> hub.delete(account.id) },
+                            onProbeAccount = { account, discover -> hub.probe(account.id, discover) },
+                            onApplyDiscoveredRoutes = { account, routes ->
+                                hub.save(account.copy(upstreamRoutes = routes))
+                                scope.launch { snackbarHostState.showSnackbar("已更新上游原生协议") }
+                            },
+                            onRecordManualQuota = { account -> manualQuotaAccount = account },
+                            onOpenTotp = { account -> totpAccount = account },
+                            onEstimateBalance = { account -> balanceEstimateAccount = account },
+                            onOpenConsole = ::openConsole,
+                        )
 
-                    HubDestination.INBOX -> InboxScreen(
-                        accounts = state.allAccounts,
-                        presetsById = presetsById,
-                        onFetchInbox = hub::inbox,
-                        onFetchCapacity = hub::mailCapacity,
-                        onSendMail = hub::sendMail,
-                        onStartOAuth = { accountId, config ->
-                            scope.launch {
-                                runCatching { hub.authorizationIntent(accountId, config) }
-                                    .onSuccess { intent ->
-                                        pendingOAuthAccountId = accountId
-                                        oauthLauncher.launch(intent)
-                                    }
-                                    .onFailure { err ->
-                                        snackbarHostState.showSnackbar(err.message ?: "请先在账号中配置 OAuth Client ID")
-                                    }
-                            }
-                        },
-                        onOpenConsole = ::openConsole,
-                        onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-                    )
+                        HubDestination.INBOX -> InboxScreen(
+                            accounts = state.allAccounts,
+                            presetsById = presetsById,
+                            onFetchInbox = hub::inbox,
+                            onFetchCapacity = hub::mailCapacity,
+                            onSendMail = hub::sendMail,
+                            onStartOAuth = { accountId, config ->
+                                scope.launch {
+                                    runCatching { hub.authorizationIntent(accountId, config) }
+                                        .onSuccess { intent ->
+                                            pendingOAuthAccountId = accountId
+                                            oauthLauncher.launch(intent)
+                                        }
+                                        .onFailure { err ->
+                                            snackbarHostState.showSnackbar(err.message ?: "请先在账号中配置 OAuth Client ID")
+                                        }
+                                }
+                            },
+                            onOpenConsole = ::openConsole,
+                            onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                        )
 
-                    HubDestination.RELAY -> RelayScreen(
-                        state = state,
-                        logs = logs,
-                        onToggleRelay = hub::setRelay,
-                        onReadRelayToken = hub::relayToken,
-                        onCheckHealth = hub::checkRelayHealth,
-                        onCopyText = ::copyToClipboard,
-                        onSaveConfigFile = { filename, text ->
-                            pendingExportContent = filename to text
-                            createDocumentLauncher.launch(filename)
-                        },
-                    )
+                        HubDestination.RELAY -> {
+                            val logs by hub.logs.collectAsStateWithLifecycle()
+                            RelayScreen(
+                                state = state,
+                                logs = logs,
+                                onToggleRelay = hub::setRelay,
+                                onReadRelayToken = hub::relayToken,
+                                onCheckHealth = hub::checkRelayHealth,
+                                onCopyText = ::copyToClipboard,
+                                onSaveConfigFile = { filename, text ->
+                                    pendingExportContent = filename to text
+                                    createDocumentLauncher.launch(filename)
+                                },
+                            )
+                        }
 
-                    HubDestination.SETTINGS -> SettingsScreen(
-                        theme = state.theme,
-                        fontScale = state.fontScale,
-                        onSelectTheme = hub::setTheme,
-                        onSelectFontScale = hub::setFontScale,
-                    )
+                        HubDestination.SETTINGS -> SettingsScreen(
+                            theme = state.theme,
+                            fontScale = state.fontScale,
+                            onSelectTheme = hub::setTheme,
+                            onSelectFontScale = hub::setFontScale,
+                        )
+                    }
                 }
             }
         }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -170,6 +169,8 @@ fun AccountEditorSheet(
     var customUsername by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
 
+    val isPresetPicker = !isEditing && selectedPreset == null
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -179,7 +180,7 @@ fun AccountEditorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .then(if (isPresetPicker) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -194,7 +195,7 @@ fun AccountEditorSheet(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            if (!isEditing && selectedPreset == null) {
+            if (isPresetPicker) {
                 OutlinedTextField(
                     value = presetQuery,
                     onValueChange = { presetQuery = it },
@@ -236,8 +237,19 @@ fun AccountEditorSheet(
                                 )
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    filteredPresets.forEach { preset ->
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
+                ) {
+                    items(
+                        count = filteredPresets.size,
+                        key = { index -> filteredPresets[index].id },
+                        contentType = { "preset_row" },
+                    ) { index ->
+                        val preset = filteredPresets[index]
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -280,7 +292,6 @@ fun AccountEditorSheet(
                         }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
             } else {
                 val activePreset = selectedPreset
                 val activeCategory = editingAccount?.category ?: activePreset?.category ?: Category.API

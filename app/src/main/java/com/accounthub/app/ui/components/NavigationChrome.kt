@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,9 +50,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+
+private val TopBarTriggerShape = RoundedCornerShape(16.dp)
+private val TopBarMenuShape = RoundedCornerShape(20.dp)
 
 enum class HubDestination(val label: String, val icon: ImageVector) {
     ACCOUNTS("账号池", Icons.Rounded.AccountBalanceWallet),
@@ -76,12 +80,13 @@ fun HubTopBar(
     val haptics = rememberHubHaptics()
     var menuExpanded by remember { mutableStateOf(false) }
     val titleInteraction = remember { MutableInteractionSource() }
-    val titleShape = rememberInteractionShape(
-        interactionSource = titleInteraction,
-        idleCorner = 16.dp,
-        pressedCorner = 10.dp,
+    val titlePressed by titleInteraction.collectIsPressedAsState()
+    val titleScale = animateFloatAsState(
+        targetValue = if (titlePressed) 0.96f else 1f,
+        animationSpec = HubMotion.lessSpringySpec(),
+        label = "navTitleScale",
     )
-    val chevronRotation by animateFloatAsState(
+    val chevronRotation = animateFloatAsState(
         targetValue = if (menuExpanded) 180f else 0f,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "navChevron",
@@ -112,8 +117,13 @@ fun HubTopBar(
                 Box {
                     Row(
                         modifier = Modifier
+                            .graphicsLayer {
+                                val s = titleScale.value
+                                scaleX = s
+                                scaleY = s
+                            }
                             .heightIn(min = 48.dp)
-                            .clip(titleShape)
+                            .clip(TopBarTriggerShape)
                             .clickable(
                                 interactionSource = titleInteraction,
                                 indication = null,
@@ -142,7 +152,7 @@ fun HubTopBar(
                             contentDescription = "切换页面",
                             modifier = Modifier
                                 .size(22.dp)
-                                .rotate(chevronRotation),
+                                .graphicsLayer { rotationZ = chevronRotation.value },
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -150,7 +160,7 @@ fun HubTopBar(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        shape = RoundedCornerShape(20.dp),
+                        shape = TopBarMenuShape,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         HubDestination.entries.forEach { destination ->

@@ -148,7 +148,7 @@ fun AccountsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(if (isSegmentedGroups) 3.dp else density.cardSpacing),
     ) {
-        item(key = "category_filters") {
+        item(key = "category_filters", contentType = "filter_row") {
             val categoryScroll = rememberScrollState()
             Row(
                 modifier = Modifier
@@ -176,7 +176,7 @@ fun AccountsScreen(
         }
 
         if (state.availableProviders.isNotEmpty()) {
-            item(key = "provider_quick_filters") {
+            item(key = "provider_quick_filters", contentType = "filter_row") {
                 val providerScroll = rememberScrollState()
                 Row(
                     modifier = Modifier
@@ -204,7 +204,7 @@ fun AccountsScreen(
             }
         }
 
-        item(key = "grouping_row") {
+        item(key = "grouping_row", contentType = "grouping_row") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -230,7 +230,7 @@ fun AccountsScreen(
         }
 
         if (state.accounts.isEmpty()) {
-            item(key = "empty_state") {
+            item(key = "empty_state", contentType = "empty_state") {
                 EmptyAccountsState(
                     hasActiveFilter = hasActiveFilter,
                     onClearFilters = onClearFilters,
@@ -240,7 +240,7 @@ fun AccountsScreen(
         } else {
             groupedAccounts.forEach { (groupTitle, accounts) ->
                 if (groupTitle.isNotEmpty()) {
-                    item(key = "group_header_$groupTitle") {
+                    item(key = "group_header_$groupTitle", contentType = "group_header") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -270,9 +270,10 @@ fun AccountsScreen(
                 itemsIndexed(
                     items = accounts,
                     key = { _, item -> item.id },
+                    contentType = { _, _ -> "account_card" },
                 ) { index, account ->
                     val cardShape = if (isSegmentedGroups) {
-                        HubShapes.byIndex(index = index, size = accounts.size)
+                        HubShapes.staticByIndex(index = index, size = accounts.size)
                     } else {
                         HubShapes.standaloneCard
                     }

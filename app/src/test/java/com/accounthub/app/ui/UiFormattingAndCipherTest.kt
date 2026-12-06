@@ -141,4 +141,18 @@ class UiFormattingAndCipherTest {
         )
         assertTrue(com.accounthub.app.ui.components.allImportGuideSections().size == 6)
     }
+
+    @Test
+    fun highRefreshRateSelectsHighestSameResolutionMode() {
+        val modes = listOf(
+            DisplayModeCandidate(modeId = 1, width = 1080, height = 2400, refreshRate = 60f),
+            DisplayModeCandidate(modeId = 2, width = 1080, height = 2400, refreshRate = 120f),
+            DisplayModeCandidate(modeId = 3, width = 1080, height = 2400, refreshRate = 165f),
+            DisplayModeCandidate(modeId = 4, width = 720, height = 1600, refreshRate = 240f),
+        )
+        val best = selectBestDisplayMode(modes, currentWidth = 1080, currentHeight = 2400)
+        assertEquals(3, best?.modeId)
+        assertEquals(165f, best?.refreshRate)
+        assertEquals(null, selectBestDisplayMode(emptyList(), 1080, 2400))
+    }
 }

@@ -51,8 +51,10 @@ import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+@androidx.compose.runtime.Immutable
 data class ProviderCount(val id: String, val name: String, val count: Int)
 
+@androidx.compose.runtime.Immutable
 data class RelaySelfTestResult(
     val healthOk: Boolean,
     val healthCode: Int,
@@ -62,6 +64,7 @@ data class RelaySelfTestResult(
     val detail: String,
 )
 
+@androidx.compose.runtime.Immutable
 data class AccountHubUiState(
     val accounts: List<Account> = emptyList(),
     val allAccounts: List<Account> = emptyList(),
