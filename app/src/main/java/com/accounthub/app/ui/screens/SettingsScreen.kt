@@ -207,7 +207,7 @@ fun SettingsScreen(
             ) {
                 Text("安全与版本信息", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "账号中枢 v0.1.0（Android 原生 Material 3 Expressive）",
+                    text = "账号中枢 v${com.accounthub.app.BuildConfig.VERSION_NAME} (#${com.accounthub.app.BuildConfig.VERSION_CODE})（Android 原生 Material 3 Expressive）",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(

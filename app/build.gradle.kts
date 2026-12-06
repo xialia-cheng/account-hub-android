@@ -15,14 +15,23 @@ android {
         applicationId = "com.accounthub.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        val resolvedVersionCode = (
+            providers.gradleProperty("appVersionCode").orNull
+                ?: System.getenv("VERSION_CODE")
+            )?.toIntOrNull() ?: 10
+        val resolvedVersionName = (
+            providers.gradleProperty("appVersionName").orNull
+                ?: System.getenv("VERSION_NAME")
+            )?.takeIf { it.isNotBlank() } ?: "0.1.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appAuthRedirectScheme"] = "com.accounthub.app"
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     signingConfigs {

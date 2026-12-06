@@ -1,7 +1,13 @@
 name: Android CI
 on:
   push:
+    branches:
+      - main
   pull_request:
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: write
@@ -11,6 +17,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -20,6 +28,12 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Compute next version (base-10 carry)
+        run: |
+          git fetch --tags --force
+          python3 scripts/next_version.py --test
+          python3 scripts/next_version.py >> "$GITHUB_ENV"
+          grep '^VERSION_' "$GITHUB_ENV"
       - name: Prepare fixed release keystore
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -45,18 +59,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk account-hub-v0.1.0-release.apk
+          APK_NAME="account-hub-${VERSION_TAG}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           SHORT_SHA="${GITHUB_SHA::7}"
           BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          NOTES="Android 原生 M3/M3e 固定签名 Release 安装包（R8 瘦身、内置全部 74 项平台官方图标与内置导入教程）。\n\n- 最新构建提交：\`${SHORT_SHA}\`\n- 构建时间：\`${BUILD_TIME}\`"
-          if gh release view v0.1.0 >/dev/null 2>&1; then
-            gh release upload v0.1.0 account-hub-v0.1.0-release.apk --clobber
-            gh release edit v0.1.0 --title "账号中枢 v0.1.0 (${SHORT_SHA})" --notes "$(printf '%b' "$NOTES")"
+          NOTES="Android 原生 M3/M3e 固定签名 Release 安装包（R8 瘦身、内置全部 74 项平台官方图标与内置导入教程）。\n\n- 版本号：\`${VERSION_TAG}\`（\`versionCode=${VERSION_CODE}\`，满十进一自动迭代）\n- 构建提交：\`${SHORT_SHA}\`\n- 构建时间：\`${BUILD_TIME}\`"
+          if gh release view "$VERSION_TAG" >/dev/null 2>&1; then
+            gh release upload "$VERSION_TAG" "$APK_NAME" --clobber
+            gh release edit "$VERSION_TAG" --title "账号中枢 ${VERSION_TAG} (${SHORT_SHA})" --notes "$(printf '%b' "$NOTES")" --latest
           else
-            gh release create v0.1.0 account-hub-v0.1.0-release.apk \
-              --target main \
-              --title "账号中枢 v0.1.0 (${SHORT_SHA})" \
-              --notes "$(printf '%b' "$NOTES")"
+            gh release create "$VERSION_TAG" "$APK_NAME" \
+              --target "$GITHUB_SHA" \
+              --title "账号中枢 ${VERSION_TAG} (${SHORT_SHA})" \
+              --notes "$(printf '%b' "$NOTES")" \
+              --latest
           fi
 
   emulator-test:
