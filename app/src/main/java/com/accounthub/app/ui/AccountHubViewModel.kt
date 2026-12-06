@@ -25,7 +25,9 @@ import com.accounthub.app.domain.model.FontScale
 import com.accounthub.app.domain.model.GroupBy
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
+import com.accounthub.app.gateway.RelayForegroundService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,12 +41,31 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.Proxy
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 data class ProviderCount(val id: String, val name: String, val count: Int)
 
+data class RelaySelfTestResult(
+    val healthOk: Boolean,
+    val healthCode: Int,
+    val modelsOk: Boolean,
+    val modelsCode: Int,
+    val modelCount: Int,
+    val detail: String,
+)
+
 data class AccountHubUiState(
     val accounts: List<Account> = emptyList(),
+    val allAccounts: List<Account> = emptyList(),
+    val credentialPresence: Map<String, Boolean> = emptyMap(),
     val categoryFilter: Category? = null,
     val providerFilter: String? = null,
     val availableProviders: List<ProviderCount> = emptyList(),
@@ -54,7 +75,9 @@ data class AccountHubUiState(
     val theme: ThemePreference = ThemePreference.SYSTEM,
     val probingAccountId: String? = null,
     val quotaResults: Map<String, QuotaProbeResult> = emptyMap(),
+    val probeErrors: Map<String, String> = emptyMap(),
     val runningRelayPort: Int? = null,
+    val clockNowMs: Long = System.currentTimeMillis(),
     val message: String? = null,
 )
 
@@ -62,6 +85,12 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     private val selection = MutableStateFlow(AccountHubUiState())
     private val relayLock = Mutex()
     private var probeJob: Job? = null
+    private val loopbackHttp = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build()
+
     val presets: List<ProviderPreset> = app.presets
     val logs: StateFlow<List<RelayLog>> = app.repository.logs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -74,27 +103,40 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     }
 
     val state: StateFlow<AccountHubUiState> =
-        combine(app.repository.accounts, app.preferences.values, selection, clock) { accounts, preferences, selected, now ->
-            val frequent = accounts.groupingBy(Account::presetId).eachCount()
+        combine(
+            app.repository.accounts,
+            app.repository.credentialPresence,
+            app.preferences.values,
+            selection,
+            clock,
+        ) { accounts, presence, preferences, selected, now ->
+            val projectedAll = accounts.map { acc ->
+                acc.copy(quotas = acc.quotas.map { window -> ResetDetector.project(window, now) })
+            }
+            val frequent = projectedAll.groupingBy(Account::presetId).eachCount()
                 .filterValues { it >= 2 }
                 .map { (id, count) -> ProviderCount(id, names[id] ?: id, count) }
             val provider = selected.providerFilter?.takeIf { id -> frequent.any { it.id == id } }
             val query = selected.searchQuery.trim()
-            val visible = accounts.asSequence()
+            val visible = projectedAll.asSequence()
                 .filter { provider == null || it.presetId == provider }
                 .filter { selected.categoryFilter == null || it.category == selected.categoryFilter }
                 .filter {
                     listOf(it.title, names[it.presetId] ?: it.presetId, it.planTier, it.customNote, it.customGroup)
                         .any { value -> value.contains(query, ignoreCase = true) }
                 }
-                .map { it.copy(quotas = it.quotas.map { window -> ResetDetector.project(window, now) }) }
                 .toList()
+            val runningPort = app.relay.runningPort
             selected.copy(
                 accounts = visible,
+                allAccounts = projectedAll,
+                credentialPresence = presence,
                 availableProviders = frequent,
                 providerFilter = provider,
                 fontScale = preferences.fontScale,
                 theme = preferences.theme,
+                runningRelayPort = runningPort,
+                clockNowMs = now,
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountHubUiState())
 
@@ -127,21 +169,48 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
 
     fun save(account: Account, credentials: Credentials? = null) = operation("无法保存账号，请检查必填项和 API 地址") {
         app.repository.save(account, credentials)
+        selection.update { it.copy(probeErrors = it.probeErrors - account.id) }
     }
+
+    suspend fun saveAndVerify(account: Account, credentials: Credentials? = null): Result<Unit> =
+        try {
+            app.repository.save(account, credentials)
+            selection.update { it.copy(probeErrors = it.probeErrors - account.id) }
+            Result.success(Unit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
 
     fun delete(id: String) = operation("无法删除账号") {
         app.repository.delete(id)
-        selection.update { it.copy(quotaResults = it.quotaResults - id) }
+        selection.update {
+            it.copy(
+                quotaResults = it.quotaResults - id,
+                probeErrors = it.probeErrors - id,
+            )
+        }
     }
 
     fun probe(id: String, discoverModels: Boolean = false) {
         if (probeJob?.isActive == true) return
-        probeJob = operation("查额失败，请检查账号设置") {
-            selection.update { it.copy(probingAccountId = id) }
+        probeJob = viewModelScope.launch {
+            selection.update { it.copy(probingAccountId = id, probeErrors = it.probeErrors - id) }
             try {
                 val result = app.quota.probe(id, discoverModels)
                 if (app.repository.find(id) != null) {
                     selection.update { it.copy(quotaResults = it.quotaResults + (id to result)) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val reason = error.message?.takeIf(String::isNotBlank) ?: "查额失败，请检查账号设置与网络"
+                selection.update {
+                    it.copy(
+                        probeErrors = it.probeErrors + (id to reason),
+                        message = reason,
+                    )
                 }
             } finally {
                 selection.update { it.copy(probingAccountId = null) }
@@ -216,21 +285,70 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
 
     private class MailConnection(val preset: MailPreset, val credentials: Credentials, val token: String?)
 
-    fun setRelay(active: Boolean, port: Int = 18765) = operation("无法切换本地网关，请检查端口") {
+    fun setRelay(active: Boolean, port: Int = 18765) = operation("无法切换本地网关，请检查端口是否冲突") {
         updateRelay(active, port)
     }
 
     suspend fun relayToken(): String = app.preferences.relayToken()
+
+    suspend fun checkRelayHealth(port: Int): RelaySelfTestResult = withContext(Dispatchers.IO) {
+        val token = app.preferences.relayToken()
+        val origin = "http://127.0.0.1:$port"
+        val healthCode = runCatching {
+            loopbackHttp.newCall(Request.Builder().url("$origin/health").get().build()).execute().use { it.code }
+        }.getOrDefault(-1)
+        val healthOk = healthCode in 200..299
+        if (!healthOk) {
+            return@withContext RelaySelfTestResult(
+                healthOk = false,
+                healthCode = healthCode,
+                modelsOk = false,
+                modelsCode = -1,
+                modelCount = 0,
+                detail = "无法访问 $origin/health，请确认本地网关已启动且端口未被占用。",
+            )
+        }
+        val modelsOutcome = runCatching {
+            val req = Request.Builder()
+                .url("$origin/v1/models")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            loopbackHttp.newCall(req).execute().use { resp ->
+                val bodyText = resp.body?.string().orEmpty()
+                val count = runCatching {
+                    val root = Json.parseToJsonElement(bodyText) as? JsonObject
+                    (root?.get("data") as? JsonArray)?.size ?: 0
+                }.getOrDefault(0)
+                Triple(resp.isSuccessful, resp.code, count)
+            }
+        }.getOrDefault(Triple(false, -1, 0))
+        val (modelsOk, modelsCode, modelCount) = modelsOutcome
+        RelaySelfTestResult(
+            healthOk = true,
+            healthCode = healthCode,
+            modelsOk = modelsOk,
+            modelsCode = modelsCode,
+            modelCount = modelCount,
+            detail = if (modelsOk) {
+                "本地回环可达，令牌鉴权通过，当前可调度模型数：$modelCount"
+            } else {
+                "健康检查通过，但 /v1/models 返回 HTTP $modelsCode"
+            },
+        )
+    }
 
     private suspend fun updateRelay(active: Boolean, port: Int) = relayLock.withLock {
         require(port in 1024..65535)
         val oldPort = app.relay.runningPort
         if (oldPort == port && active) {
             selection.update { it.copy(runningRelayPort = oldPort) }
+            RelayForegroundService.start(app, oldPort)
             return@withLock
         }
         if (oldPort != null) {
             app.relay.stop()
+            RelayForegroundService.stop(app)
             selection.update { it.copy(runningRelayPort = null) }
         }
         app.preferences.setRelay(false, port)
@@ -238,6 +356,7 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             val running = app.relay.start(port, app.preferences.relayToken())
             selection.update { it.copy(runningRelayPort = running) }
             app.preferences.setRelay(true, port)
+            RelayForegroundService.start(app, running)
         }
     }
 

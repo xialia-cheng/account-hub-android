@@ -56,7 +56,12 @@ class RelayIntegrationTest {
                 } finally {
                     relay.stop()
                 }
-                val log = repository.logs.value.single { it.statusCode == 200 }
+                val log = kotlinx.coroutines.withTimeout(2_000) {
+                    while (repository.logs.value.none { it.statusCode == 200 }) {
+                        kotlinx.coroutines.delay(20)
+                    }
+                    repository.logs.value.single { it.statusCode == 200 }
+                }
                 assertEquals("real-model", log.resolvedModel)
                 assertEquals("fast", log.requestedAlias)
                 assertEquals(12, log.promptTokens)

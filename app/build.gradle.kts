@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.ktlint)
@@ -18,6 +19,10 @@ android {
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appAuthRedirectScheme"] = "com.accounthub.app"
+    }
+
+    buildFeatures {
+        compose = true
     }
 
     compileOptions {
@@ -40,7 +45,16 @@ ksp {
 
 dependencies {
     implementation(libs.activity)
+    implementation(libs.activity.compose)
     implementation(libs.lifecycle)
+    implementation(libs.lifecycle.compose)
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.graphics)
+    implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.icons)
+    debugImplementation(libs.compose.ui.tooling)
     implementation(libs.browser)
     implementation(libs.datastore)
     implementation(libs.room.runtime)

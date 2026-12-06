@@ -3,7 +3,11 @@ package com.accounthub.app.data.repository
 import androidx.room.withTransaction
 import com.accounthub.app.data.local.AccountEntity
 import com.accounthub.app.data.local.AppDatabase
+import com.accounthub.app.data.local.CredentialCipher
+import com.accounthub.app.data.local.NoOpCredentialCipher
 import com.accounthub.app.data.local.RequestLogEntity
+import com.accounthub.app.data.local.hasAnySecret
+import com.accounthub.app.data.local.mergeCredentials
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
@@ -14,11 +18,14 @@ import com.accounthub.app.domain.model.CustomBillingProbe
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 interface AccountRepository {
     val accounts: Flow<List<Account>>
+    val credentialPresence: Flow<Map<String, Boolean>>
+        get() = emptyFlow()
     fun logs(limit: Int = 100): Flow<List<RelayLog>>
     suspend fun find(id: String): Account?
     suspend fun credentials(id: String): Credentials?
@@ -37,11 +44,21 @@ interface AccountRepository {
     suspend fun tokensUsed(id: String, after: Long, until: Long, modelId: String?): Long
 }
 
-internal class RoomAccountRepository(private val database: AppDatabase) : AccountRepository {
+internal class RoomAccountRepository(
+    private val database: AppDatabase,
+    private val cipher: CredentialCipher = NoOpCredentialCipher,
+) : AccountRepository {
     private val accountsDao = database.accounts()
     private val logsDao = database.logs()
 
     override val accounts = accountsDao.observe().map { rows -> rows.map { it.toDomain() } }
+
+    override val credentialPresence: Flow<Map<String, Boolean>> = accountsDao.observe().map { rows ->
+        rows.associate { row ->
+            val present = runCatching { decodeCredentials(row.credentialsJson).hasAnySecret() }.getOrDefault(false)
+            row.id to present
+        }
+    }
 
     override fun logs(limit: Int) = logsDao.observe(limit.coerceIn(1, 1000)).map { rows ->
         rows.map { row ->
@@ -55,11 +72,11 @@ internal class RoomAccountRepository(private val database: AppDatabase) : Accoun
     override suspend fun find(id: String) = accountsDao.find(id)?.toDomain()
 
     override suspend fun credentials(id: String): Credentials? =
-        accountsDao.find(id)?.let { appJson.decodeFromString<Credentials>(it.credentialsJson) }
+        accountsDao.find(id)?.let { decodeCredentials(it.credentialsJson) }
 
     override suspend fun findWithCredentials(id: String): Pair<Account, Credentials>? =
         accountsDao.find(id)?.let { row ->
-            row.toDomain() to appJson.decodeFromString<Credentials>(row.credentialsJson)
+            row.toDomain() to decodeCredentials(row.credentialsJson)
         }
 
     override suspend fun save(account: Account, credentials: Credentials?) {
@@ -76,14 +93,30 @@ internal class RoomAccountRepository(private val database: AppDatabase) : Accoun
             } else {
                 account
             }
-            accountsDao.upsert(
-                stored.toEntity(credentials?.let { appJson.encodeToString(it) } ?: current?.credentialsJson ?: "{}"),
-            )
+            val existingCreds = current?.let { runCatching { decodeCredentials(it.credentialsJson) }.getOrNull() }
+            val nextCredentialsJson = when {
+                credentials != null -> encodeCredentials(mergeCredentials(existingCreds, credentials))
+                current != null -> current.credentialsJson
+                else -> encodeCredentials(Credentials())
+            }
+            accountsDao.upsert(stored.toEntity(nextCredentialsJson))
         }
     }
 
     override suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean =
-        accountsDao.replaceCredentials(id, appJson.encodeToString(expected), appJson.encodeToString(replacement)) != 0
+        database.withTransaction {
+            val row = accountsDao.find(id) ?: return@withTransaction false
+            val current = runCatching { decodeCredentials(row.credentialsJson) }.getOrNull()
+                ?: return@withTransaction false
+            if (current != expected) return@withTransaction false
+            accountsDao.replaceCredentials(id, row.credentialsJson, encodeCredentials(replacement)) != 0
+        }
+
+    private fun encodeCredentials(credentials: Credentials): String =
+        cipher.encrypt(appJson.encodeToString(credentials))
+
+    private fun decodeCredentials(stored: String): Credentials =
+        appJson.decodeFromString(cipher.decrypt(stored))
 
     override suspend fun updateQuotas(
         id: String,

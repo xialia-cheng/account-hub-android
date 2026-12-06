@@ -1,0 +1,308 @@
+package com.accounthub.app.ui
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.accounthub.app.domain.model.Account
+import com.accounthub.app.ui.components.HubDestination
+import com.accounthub.app.ui.components.HubTopBar
+import com.accounthub.app.ui.screens.AccountEditorSheet
+import com.accounthub.app.ui.screens.AccountsScreen
+import com.accounthub.app.ui.screens.BalanceEstimateDialog
+import com.accounthub.app.ui.screens.InboxScreen
+import com.accounthub.app.ui.screens.ManualQuotaDialog
+import com.accounthub.app.ui.screens.RelayScreen
+import com.accounthub.app.ui.screens.SettingsScreen
+import com.accounthub.app.ui.screens.TotpDialog
+import com.accounthub.app.ui.theme.AccountHubTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun AccountHubApp(hub: AccountHubViewModel) {
+    val state by hub.state.collectAsStateWithLifecycle()
+    val logs by hub.logs.collectAsStateWithLifecycle()
+    val presetsById = remember(hub.presets) { hub.presets.associateBy { it.id } }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var destination by remember { mutableStateOf(HubDestination.ACCOUNTS) }
+    var searchExpanded by remember { mutableStateOf(false) }
+
+    var showEditor by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<Account?>(null) }
+    var manualQuotaAccount by remember { mutableStateOf<Account?>(null) }
+    var totpAccount by remember { mutableStateOf<Account?>(null) }
+    var balanceEstimateAccount by remember { mutableStateOf<Account?>(null) }
+    var pendingOAuthAccountId by remember { mutableStateOf<String?>(null) }
+    var pendingExportContent by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val oauthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val accountId = pendingOAuthAccountId
+        pendingOAuthAccountId = null
+        if (accountId != null) {
+            val data = result.data
+            if (result.resultCode == Activity.RESULT_OK && data != null) {
+                hub.finishAuthorization(accountId, data)
+            } else {
+                hub.cancelAuthorization(accountId)
+                scope.launch { snackbarHostState.showSnackbar("已取消 OAuth 授权") }
+            }
+        }
+    }
+
+    val createDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        val exportItem = pendingExportContent
+        pendingExportContent = null
+        if (uri != null && exportItem != null) {
+            scope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(exportItem.second.toByteArray(Charsets.UTF_8))
+                        } ?: error("无法写入目标文件")
+                    }
+                }
+                val msg = if (outcome.isSuccess) "已保存 ${exportItem.first}" else "保存失败：${outcome.exceptionOrNull()?.message}"
+                snackbarHostState.showSnackbar(msg)
+            }
+        }
+    }
+
+    LaunchedEffect(state.message) {
+        val msg = state.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        hub.clearMessage()
+    }
+
+    BackHandler(enabled = destination != HubDestination.ACCOUNTS) {
+        destination = HubDestination.ACCOUNTS
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        manager?.setPrimaryClip(ClipData.newPlainText(label, text))
+        scope.launch { snackbarHostState.showSnackbar("已复制 $label") }
+    }
+
+    fun openConsole(url: String) {
+        runCatching {
+            CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+        }.onFailure {
+            scope.launch { snackbarHostState.showSnackbar("无法打开浏览器：$url") }
+        }
+    }
+
+    AccountHubTheme(
+        themePreference = state.theme,
+        fontScale = state.fontScale,
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.surface,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                HubTopBar(
+                    current = destination,
+                    onSelectDestination = { target -> destination = target },
+                    onNavigateHome = { destination = HubDestination.ACCOUNTS },
+                    searchQuery = state.searchQuery,
+                    searchExpanded = searchExpanded,
+                    onToggleSearch = {
+                        searchExpanded = !searchExpanded
+                        if (!searchExpanded) hub.setSearch("")
+                    },
+                    onSearchQueryChange = hub::setSearch,
+                    isBusy = state.probingAccountId != null,
+                    relayRunningPort = state.runningRelayPort,
+                )
+            },
+            floatingActionButton = {
+                if (destination == HubDestination.ACCOUNTS) {
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            editingAccount = null
+                            showEditor = true
+                        },
+                        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                        text = { Text("添加账号") },
+                    )
+                }
+            },
+        ) { innerPadding ->
+            val motionScheme = MaterialTheme.motionScheme
+            AnimatedContent(
+                targetState = destination,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                transitionSpec = {
+                    fadeIn(motionScheme.defaultEffectsSpec()) togetherWith
+                        fadeOut(motionScheme.fastEffectsSpec())
+                },
+                label = "hubDestination",
+            ) { page ->
+                when (page) {
+                    HubDestination.ACCOUNTS -> AccountsScreen(
+                        state = state,
+                        presetsById = presetsById,
+                        onSelectCategory = hub::setCategory,
+                        onSelectProvider = hub::setProvider,
+                        onSelectGrouping = hub::setGrouping,
+                        onClearFilters = {
+                            hub.setCategory(null)
+                            hub.setProvider(null)
+                            hub.setSearch("")
+                            searchExpanded = false
+                        },
+                        onAddAccount = {
+                            editingAccount = null
+                            showEditor = true
+                        },
+                        onEditAccount = { account ->
+                            editingAccount = account
+                            showEditor = true
+                        },
+                        onDeleteAccount = { account -> hub.delete(account.id) },
+                        onProbeAccount = { account, discover -> hub.probe(account.id, discover) },
+                        onApplyDiscoveredRoutes = { account, routes ->
+                            hub.save(account.copy(upstreamRoutes = routes))
+                            scope.launch { snackbarHostState.showSnackbar("已更新上游原生协议") }
+                        },
+                        onRecordManualQuota = { account -> manualQuotaAccount = account },
+                        onOpenTotp = { account -> totpAccount = account },
+                        onEstimateBalance = { account -> balanceEstimateAccount = account },
+                        onOpenConsole = ::openConsole,
+                    )
+
+                    HubDestination.INBOX -> InboxScreen(
+                        accounts = state.allAccounts,
+                        presetsById = presetsById,
+                        onFetchInbox = hub::inbox,
+                        onFetchCapacity = hub::mailCapacity,
+                        onSendMail = hub::sendMail,
+                        onStartOAuth = { accountId, config ->
+                            scope.launch {
+                                runCatching { hub.authorizationIntent(accountId, config) }
+                                    .onSuccess { intent ->
+                                        pendingOAuthAccountId = accountId
+                                        oauthLauncher.launch(intent)
+                                    }
+                                    .onFailure { err ->
+                                        snackbarHostState.showSnackbar(err.message ?: "请先在账号中配置 OAuth Client ID")
+                                    }
+                            }
+                        },
+                        onOpenConsole = ::openConsole,
+                        onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                    )
+
+                    HubDestination.RELAY -> RelayScreen(
+                        state = state,
+                        logs = logs,
+                        onToggleRelay = hub::setRelay,
+                        onReadRelayToken = hub::relayToken,
+                        onCheckHealth = hub::checkRelayHealth,
+                        onCopyText = ::copyToClipboard,
+                        onSaveConfigFile = { filename, text ->
+                            pendingExportContent = filename to text
+                            createDocumentLauncher.launch(filename)
+                        },
+                    )
+
+                    HubDestination.SETTINGS -> SettingsScreen(
+                        theme = state.theme,
+                        fontScale = state.fontScale,
+                        onSelectTheme = hub::setTheme,
+                        onSelectFontScale = hub::setFontScale,
+                    )
+                }
+            }
+        }
+
+        if (showEditor) {
+            AccountEditorSheet(
+                editingAccount = editingAccount,
+                presets = hub.presets,
+                onNewAccount = hub::newAccount,
+                onSaveAndVerify = hub::saveAndVerify,
+                onDismiss = {
+                    showEditor = false
+                    editingAccount = null
+                },
+            )
+        }
+
+        manualQuotaAccount?.let { account ->
+            ManualQuotaDialog(
+                account = account,
+                preset = presetsById[account.presetId],
+                onRecord = { window ->
+                    hub.recordQuota(account.id, window)
+                    manualQuotaAccount = null
+                },
+                onDismiss = { manualQuotaAccount = null },
+            )
+        }
+
+        totpAccount?.let { account ->
+            TotpDialog(
+                account = account,
+                onGenerateTotp = hub::generateTotp,
+                onCopy = { code -> copyToClipboard("验证码", code) },
+                onDismiss = { totpAccount = null },
+            )
+        }
+
+        balanceEstimateAccount?.let { account ->
+            val probe = state.quotaResults[account.id]
+            BalanceEstimateDialog(
+                account = account,
+                balances = probe?.balances.orEmpty(),
+                discoveredModels = probe?.modelIds.orEmpty(),
+                onEstimate = hub::estimateBalanceTokens,
+                onDismiss = { balanceEstimateAccount = null },
+            )
+        }
+    }
+}

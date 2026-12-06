@@ -3,6 +3,7 @@ package com.accounthub.app
 import android.app.Application
 import androidx.room.Room
 import com.accounthub.app.data.local.AppDatabase
+import com.accounthub.app.data.local.KeystoreCredentialCipher
 import com.accounthub.app.data.preset.BenchmarkLoader
 import com.accounthub.app.data.preset.ProviderPresetLoader
 import com.accounthub.app.data.repository.RoomAccountRepository
@@ -18,7 +19,7 @@ import java.util.concurrent.TimeUnit
 
 internal class AccountHubApplication : Application() {
     private val database by lazy { Room.databaseBuilder(this, AppDatabase::class.java, "account_hub.db").build() }
-    val repository by lazy { RoomAccountRepository(database) }
+    val repository by lazy { RoomAccountRepository(database, KeystoreCredentialCipher()) }
     val preferences by lazy { Preferences(this) }
     val presets by lazy { ProviderPresetLoader.parse(readAsset("providers.json")) }
     private val benchmarks by lazy { BenchmarkLoader.parse(readAsset("quota_benchmarks.json")) }
