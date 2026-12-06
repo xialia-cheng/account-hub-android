@@ -5,31 +5,31 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.domain.model.FontScale
 import com.accounthub.app.ui.ThemePreference
+import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.description
 import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.hubContainer
-import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
 
@@ -42,7 +42,6 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
-    val haptics = rememberHubHaptics()
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -67,23 +66,14 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    ThemePreference.entries.forEachIndexed { index, pref ->
-                        SegmentedButton(
-                            selected = theme == pref,
-                            onClick = {
-                                haptics.click()
-                                onSelectTheme(pref)
-                            },
-                            icon = {},
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = ThemePreference.entries.size,
-                            ),
-                            label = { Text(pref.displayLabel(), maxLines = 1, softWrap = false) },
-                        )
-                    }
-                }
+                HubSegmentedControl(
+                    options = ThemePreference.entries,
+                    selected = theme,
+                    labelOf = { it.displayLabel() },
+                    onSelect = onSelectTheme,
+                    fillWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 
@@ -101,23 +91,14 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    FontScale.entries.forEachIndexed { index, scale ->
-                        SegmentedButton(
-                            selected = fontScale == scale,
-                            onClick = {
-                                haptics.click()
-                                onSelectFontScale(scale)
-                            },
-                            icon = {},
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = FontScale.entries.size,
-                            ),
-                            label = { Text(scale.displayLabel(), maxLines = 1, softWrap = false) },
-                        )
-                    }
-                }
+                HubSegmentedControl(
+                    options = FontScale.entries,
+                    selected = fontScale,
+                    labelOf = { it.displayLabel() },
+                    onSelect = onSelectFontScale,
+                    fillWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
                 Column(
                     modifier = Modifier
@@ -137,16 +118,24 @@ fun SettingsScreen(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Google Antigravity · AI Pro", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Google Antigravity · AI Pro",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = "82% · ~4.1M tok",
                             style = MaterialTheme.typography.labelLarge.tabularNumbers.copy(
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     LinearProgressIndicator(

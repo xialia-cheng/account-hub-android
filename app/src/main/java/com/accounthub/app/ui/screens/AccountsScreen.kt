@@ -48,9 +48,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -81,6 +78,7 @@ import com.accounthub.app.ui.AccountHubUiState
 import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.ExpressiveLoadingBadge
 import com.accounthub.app.ui.components.HubMotion
+import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.displayLabel
@@ -222,30 +220,12 @@ fun AccountsScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                SingleChoiceSegmentedButtonRow {
-                    GroupBy.entries.forEachIndexed { index, groupBy ->
-                        SegmentedButton(
-                            selected = state.groupBy == groupBy,
-                            onClick = {
-                                haptics.click()
-                                onSelectGrouping(groupBy)
-                            },
-                            icon = {},
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = GroupBy.entries.size,
-                            ),
-                            label = {
-                                Text(
-                                    text = groupBy.displayLabel(),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                }
+                HubSegmentedControl(
+                    options = GroupBy.entries,
+                    selected = state.groupBy,
+                    labelOf = { it.displayLabel() },
+                    onSelect = onSelectGrouping,
+                )
             }
         }
 
@@ -756,7 +736,7 @@ private fun QuotaWindowRow(window: QuotaWindow, nowMs: Long) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -767,6 +747,9 @@ private fun QuotaWindowRow(window: QuotaWindow, nowMs: Long) {
                     text = window.label,
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 Surface(
                     color = if (window.confidenceSource == QuotaSource.LIVE) {
@@ -784,6 +767,8 @@ private fun QuotaWindowRow(window: QuotaWindow, nowMs: Long) {
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                     )
                 }
@@ -792,6 +777,8 @@ private fun QuotaWindowRow(window: QuotaWindow, nowMs: Long) {
                 text = formatQuotaMetric(window),
                 style = MaterialTheme.typography.labelLarge.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
                 color = indicatorColor,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         LinearProgressIndicator(

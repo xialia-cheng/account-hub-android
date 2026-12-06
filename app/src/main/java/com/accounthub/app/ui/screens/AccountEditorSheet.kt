@@ -1,5 +1,10 @@
 package com.accounthub.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.data.preset.ProviderPreset
 import com.accounthub.app.domain.model.Account
@@ -53,8 +62,11 @@ import com.accounthub.app.domain.model.Category
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.CustomBillingProbe
 import com.accounthub.app.domain.model.RelayRoute
+import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.displayLabel
+import com.accounthub.app.ui.components.horizontalFadingEdge
+import com.accounthub.app.ui.components.hubContainer
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -65,6 +77,7 @@ fun AccountEditorSheet(
     presets: List<ProviderPreset>,
     onNewAccount: (ProviderPreset, String) -> Account,
     onSaveAndVerify: suspend (Account, Credentials?) -> Result<Unit>,
+    onAutoProbe: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -77,10 +90,18 @@ fun AccountEditorSheet(
     }
     var presetQuery by remember { mutableStateOf("") }
     var presetCategory by remember { mutableStateOf<Category?>(null) }
-    var selectedAuthType by remember(editingAccount) {
-        mutableStateOf(editingAccount?.authType)
-    }
+    var selectedAuthType by remember(editingAccount) { mutableStateOf(editingAccount?.authType) }
     var saving by remember { mutableStateOf(false) }
+    var showAdvanced by remember(editingAccount) {
+        mutableStateOf(
+            editingAccount != null && (
+                editingAccount.customGroup.isNotBlank() ||
+                    editingAccount.customNote.isNotBlank() ||
+                    editingAccount.relayEnabled ||
+                    editingAccount.billingProbeType == BillingProbe.CUSTOM
+                ),
+        )
+    }
 
     var title by remember(editingAccount) { mutableStateOf(editingAccount?.title.orEmpty()) }
     var planTier by remember(editingAccount) { mutableStateOf(editingAccount?.planTier.orEmpty()) }
@@ -90,6 +111,7 @@ fun AccountEditorSheet(
     var billingProbe by remember(editingAccount) {
         mutableStateOf(editingAccount?.billingProbeType ?: BillingProbe.LOCAL)
     }
+    var autoProbeOnSave by remember(editingAccount) { mutableStateOf(!isEditing) }
 
     var customPath by remember(editingAccount) {
         mutableStateOf(editingAccount?.customBillingProbe?.path ?: "/billing/wallet")
@@ -132,12 +154,11 @@ fun AccountEditorSheet(
         mutableStateOf(editingAccount?.http400TriggersCooldown ?: false)
     }
 
-    // Credentials are only held transiently during form entry; leaving them blank when editing preserves existing credentials.
     var apiKey by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var oauthClientId by remember { mutableStateOf("") }
     var totpSecret by remember { mutableStateOf("") }
+    var customUsername by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
@@ -156,10 +177,12 @@ fun AccountEditorSheet(
             Text(
                 text = when {
                     isEditing -> "编辑账号"
-                    selectedPreset == null -> "选择平台预设"
+                    selectedPreset == null -> "选择平台"
                     else -> "添加 ${selectedPreset?.name}"
                 },
                 style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
 
             if (!isEditing && selectedPreset == null) {
@@ -167,29 +190,29 @@ fun AccountEditorSheet(
                     value = presetQuery,
                     onValueChange = { presetQuery = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("搜索 74 个平台预设（如 Gmail、Antigravity、DeepSeek）") },
+                    placeholder = { Text("搜索 74 个平台预设", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp),
                 )
+                val catScroll = rememberScrollState()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .horizontalFadingEdge(catScroll)
+                        .horizontalScroll(catScroll),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(
+                    ExpressiveChip(
                         selected = presetCategory == null,
                         onClick = { presetCategory = null },
-                        label = { Text("全部") },
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        label = "全部",
                     )
                     Category.entries.forEach { cat ->
-                        FilterChip(
+                        ExpressiveChip(
                             selected = presetCategory == cat,
                             onClick = { presetCategory = if (presetCategory == cat) null else cat },
-                            label = { Text(cat.displayLabel()) },
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            label = cat.displayLabel(),
                         )
                     }
                 }
@@ -206,10 +229,13 @@ fun AccountEditorSheet(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     filteredPresets.forEach { preset ->
-                        Surface(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .hubContainer(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                )
                                 .clickable {
                                     selectedPreset = preset
                                     selectedAuthType = preset.authType
@@ -217,29 +243,30 @@ fun AccountEditorSheet(
                                     billingProbe = preset.probe
                                     enabledRoutes = preset.routes
                                     planTier = preset.tiers.firstOrNull().orEmpty()
-                                },
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                ProviderIconBadge(
-                                    presetId = preset.id,
-                                    category = preset.category,
-                                    size = 36.dp,
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(text = preset.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        text = "${preset.category.displayLabel()} · ${preset.authType.displayLabel()}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
                                 }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            ProviderIconBadge(
+                                presetId = preset.id,
+                                category = preset.category,
+                                size = 36.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = preset.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${preset.category.displayLabel()} · ${preset.authType.displayLabel()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -249,102 +276,106 @@ fun AccountEditorSheet(
                 val activePreset = selectedPreset
                 val activeCategory = editingAccount?.category ?: activePreset?.category ?: Category.API
                 val activeAuthType = selectedAuthType ?: editingAccount?.authType ?: activePreset?.authType ?: AuthType.API_KEY
+                val isApiAccount = activeAuthType in setOf(AuthType.API_KEY, AuthType.AUTO_DETECT, AuthType.CUSTOM_API)
+                val needsCustomBaseUrl = isApiAccount && (activePreset?.baseUrl.isNullOrBlank() || baseUrl.isBlank())
 
                 if (!isEditing && activePreset != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            ProviderIconBadge(presetId = activePreset.id, category = activePreset.category, size = 34.dp)
+                        ProviderIconBadge(presetId = activePreset.id, category = activePreset.category, size = 36.dp)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${activePreset.name} · ${activeAuthType.displayLabel()}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = activePreset.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = activeAuthType.displayLabel(),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        OutlinedButton(onClick = { selectedPreset = null }) {
-                            Text("重选")
+                        TextButton(
+                            onClick = { selectedPreset = null },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("重选", maxLines = 1, softWrap = false)
                         }
                     }
                 }
 
+                // 1. Primary Identity Field (for Email, doubles as IMAP username automatically!)
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("账号标识 / 邮箱 / 别名 *") },
-                    placeholder = { Text("例如 work@gmail.com 或 DeepSeek 主力") },
+                    label = {
+                        Text(
+                            text = when (activeCategory) {
+                                Category.EMAIL -> "邮箱地址 *"
+                                else -> "账号名称 / 邮箱 *"
+                            },
+                            maxLines = 1,
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            text = when (activeCategory) {
+                                Category.EMAIL -> "例如 name@gmail.com（自动作为登录名）"
+                                Category.API -> "例如 DeepSeek 主力 Key"
+                                else -> "例如 work@gmail.com"
+                            },
+                            maxLines = 1,
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                OutlinedTextField(
-                    value = planTier,
-                    onValueChange = { planTier = it },
-                    label = { Text("订阅等级（可选）") },
-                    placeholder = { Text("例如 AI Pro / Plus / Max") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
+                // 2. Plan Tier (only for presets with tiers or non-email web memberships)
                 val tierOptions = activePreset?.tiers.orEmpty()
-                if (tierOptions.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        tierOptions.forEach { tier ->
-                            FilterChip(
-                                selected = planTier == tier,
-                                onClick = { planTier = tier },
-                                label = { Text(tier) },
-                            )
+                if (activeCategory != Category.EMAIL && (tierOptions.isNotEmpty() || planTier.isNotBlank())) {
+                    if (tierOptions.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            tierOptions.forEach { tier ->
+                                FilterChip(
+                                    selected = planTier == tier,
+                                    onClick = { planTier = if (planTier == tier) "" else tier },
+                                    label = { Text(tier, maxLines = 1, softWrap = false) },
+                                )
+                            }
                         }
+                    } else {
+                        OutlinedTextField(
+                            value = planTier,
+                            onValueChange = { planTier = it },
+                            label = { Text("订阅等级（可选）", maxLines = 1) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedTextField(
-                        value = customGroup,
-                        onValueChange = { customGroup = it },
-                        label = { Text("自定义分组") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = customNote,
-                        onValueChange = { customNote = it },
-                        label = { Text("自定义备注") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                HorizontalDivider()
-                Text(
-                    text = if (isEditing) "凭证更新（仅填写需更新的字段，留空将保留既有加密凭证）" else "凭证配置（Keystore 加密本地隔离）",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-
+                // 3. Minimal Credentials Section
                 if (activeCategory == Category.EMAIL && activePreset?.mail != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = activeAuthType == AuthType.IMAP_APP_PASSWORD,
                             onClick = { selectedAuthType = AuthType.IMAP_APP_PASSWORD },
-                            label = { Text("应用专用密码 / 授权码") },
+                            label = { Text("应用密码 / 授权码", maxLines = 1, softWrap = false) },
                         )
                         FilterChip(
                             selected = activeAuthType == AuthType.OAUTH2,
                             onClick = { selectedAuthType = AuthType.OAUTH2 },
-                            label = { Text("OAuth 2.0") },
+                            label = { Text("OAuth 2.0", maxLines = 1, softWrap = false) },
                         )
                     }
                 }
@@ -352,16 +383,14 @@ fun AccountEditorSheet(
                 when (activeAuthType) {
                     AuthType.IMAP_APP_PASSWORD -> {
                         OutlinedTextField(
-                            value = username,
-                            onValueChange = { username = it },
-                            label = { Text("邮箱用户名") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
-                            label = { Text("应用专用密码 / IMAP 授权码") },
+                            label = {
+                                Text(
+                                    text = if (isEditing) "新应用密码 / 授权码（留空保留原密码）" else "应用专用密码 / 授权码",
+                                    maxLines = 1,
+                                )
+                            },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
@@ -369,16 +398,15 @@ fun AccountEditorSheet(
                     }
                     AuthType.OAUTH2 -> {
                         OutlinedTextField(
-                            value = username,
-                            onValueChange = { username = it },
-                            label = { Text("邮箱地址") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
                             value = oauthClientId,
                             onValueChange = { oauthClientId = it },
-                            label = { Text("OAuth Client ID（回调：com.accounthub.app:/oauth2redirect）") },
+                            label = {
+                                Text(
+                                    text = if (isEditing) "新 OAuth Client ID（留空保留）" else "OAuth Client ID",
+                                    maxLines = 1,
+                                )
+                            },
+                            supportingText = { Text("回调 URI：com.accounthub.app:/oauth2redirect") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -387,224 +415,306 @@ fun AccountEditorSheet(
                         OutlinedTextField(
                             value = totpSecret,
                             onValueChange = { totpSecret = it },
-                            label = { Text("TOTP 密钥（Base32，可选，用于生成 2FA 验证码）") },
+                            label = { Text("2FA TOTP 密钥（可选，Base32）", maxLines = 1) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     AuthType.API_KEY, AuthType.AUTO_DETECT, AuthType.CUSTOM_API -> {
+                        if (needsCustomBaseUrl) {
+                            OutlinedTextField(
+                                value = baseUrl,
+                                onValueChange = { baseUrl = it },
+                                label = { Text("API Base URL (HTTPS) *", maxLines = 1) },
+                                placeholder = { Text("https://api.example.com/v1", maxLines = 1) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        val keyHint = remember(apiKey) { detectApiKeyHint(apiKey) }
                         OutlinedTextField(
                             value = apiKey,
                             onValueChange = { apiKey = it },
-                            label = { Text("上游 API Key") },
+                            label = {
+                                Text(
+                                    text = if (isEditing) "新 API Key（留空保留原 Key）" else "API Key",
+                                    maxLines = 1,
+                                )
+                            },
+                            supportingText = keyHint?.let { hint -> { Text("已识别密钥特征：$hint") } },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (!isEditing && baseUrl.isNotBlank() && apiKey.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("保存后自动探测余额与协议", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "自动识别可用模型、查额接口与上游协议",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(checked = autoProbeOnSave, onCheckedChange = { autoProbeOnSave = it })
+                            }
+                        }
                     }
                 }
 
-                if (activeCategory != Category.EMAIL) {
-                    HorizontalDivider()
+                // 4. Collapsible Advanced Options (Group, Note, API/Relay/Custom Probe)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showAdvanced = !showAdvanced }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
-                        text = "查额与反代参数",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = if (isApiAccount) "高级选项（分组、备注、查额与反代）" else "高级选项（分组与备注）",
+                        style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                     )
-
-                    OutlinedTextField(
-                        value = baseUrl,
-                        onValueChange = { baseUrl = it },
-                        label = { Text("API Base URL（HTTPS）") },
-                        placeholder = { Text("https://api.example.com/v1") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                    Icon(
+                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
+                }
 
-                    Text(
-                        text = "查额方式",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        BillingProbe.entries.forEach { probe ->
-                            FilterChip(
-                                selected = billingProbe == probe,
-                                onClick = { billingProbe = probe },
-                                label = { Text(probe.displayLabel()) },
-                            )
-                        }
-                    }
-
-                    if (billingProbe == BillingProbe.CUSTOM) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = "自定义查额（同源根相对路径 + JSON Pointer）",
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                                OutlinedTextField(
-                                    value = customPath,
-                                    onValueChange = { customPath = it },
-                                    label = { Text("路径 *（如 /billing/wallet）") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = customRemainingPtr,
-                                    onValueChange = { customRemainingPtr = it },
-                                    label = { Text("剩余量 Pointer *（如 /data/remaining）") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = customLimitPtr,
-                                        onValueChange = { customLimitPtr = it },
-                                        label = { Text("限额 Pointer") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    OutlinedTextField(
-                                        value = customCurrency,
-                                        onValueChange = { customCurrency = it.uppercase() },
-                                        label = { Text("币种 (USD/CNY)") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                OutlinedTextField(
-                                    value = customResetPtr,
-                                    onValueChange = { customResetPtr = it },
-                                    label = { Text("重置时间 Pointer（需配合限额 Pointer）") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("加入本地反代网关（Pocket Relay）", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "仅在 127.0.0.1 本地代理时参与调度",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(checked = relayEnabled, onCheckedChange = { relayEnabled = it })
-                    }
-
-                    if (relayEnabled || enabledRoutes.isNotEmpty() || upstreamRoutes.isNotEmpty()) {
-                        Text("入站接收协议（enabledRoutes）", style = MaterialTheme.typography.labelLarge)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RelayRoute.entries.forEach { route ->
-                                FilterChip(
-                                    selected = route in enabledRoutes,
-                                    onClick = {
-                                        enabledRoutes = if (route in enabledRoutes) {
-                                            enabledRoutes - route
-                                        } else {
-                                            enabledRoutes + route
-                                        }
-                                    },
-                                    label = { Text(route.displayLabel()) },
-                                )
-                            }
-                        }
-
-                        Text("上游原生协议（upstreamRoutes，留空沿用入站）", style = MaterialTheme.typography.labelLarge)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RelayRoute.entries.forEach { route ->
-                                FilterChip(
-                                    selected = route in upstreamRoutes,
-                                    onClick = {
-                                        upstreamRoutes = if (route in upstreamRoutes) {
-                                            upstreamRoutes - route
-                                        } else {
-                                            upstreamRoutes + route
-                                        }
-                                    },
-                                    label = { Text(route.displayLabel()) },
-                                )
-                            }
-                        }
-
+                AnimatedVisibility(
+                    visible = showAdvanced,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OutlinedTextField(
-                                value = poolIdsText,
-                                onValueChange = { poolIdsText = it },
-                                label = { Text("调度池（逗号分隔）") },
+                                value = customGroup,
+                                onValueChange = { customGroup = it },
+                                label = { Text("自定义分组", maxLines = 1) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
                             OutlinedTextField(
-                                value = concurrencyText,
-                                onValueChange = { concurrencyText = it.filter(Char::isDigit) },
-                                label = { Text("并发上限") },
+                                value = customNote,
+                                onValueChange = { customNote = it },
+                                label = { Text("自定义备注", maxLines = 1) },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.width(110.dp),
+                                modifier = Modifier.weight(1f),
                             )
                         }
 
-                        OutlinedTextField(
-                            value = modelAliasesText,
-                            onValueChange = { modelAliasesText = it },
-                            label = { Text("模型别名映射（每行 alias=real-model）") },
-                            placeholder = { Text("gpt-4o-mini=deepseek-chat") },
-                            minLines = 2,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("请求类型（防 4× 扣费默认 standard）", style = MaterialTheme.typography.labelLarge)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = requestType == "standard",
-                                    onClick = { requestType = "standard" },
-                                    label = { Text("standard") },
-                                )
-                                FilterChip(
-                                    selected = requestType == "agent",
-                                    onClick = { requestType = "agent" },
-                                    label = { Text("agent") },
-                                )
-                            }
+                        if (activeCategory == Category.EMAIL) {
+                            OutlinedTextField(
+                                value = customUsername,
+                                onValueChange = { customUsername = it },
+                                label = { Text("自定义登录用户名（默认同邮箱地址）", maxLines = 1) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("HTTP 400 触发账号冷却", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = http400Cooldown, onCheckedChange = { http400Cooldown = it })
+                        if (isApiAccount) {
+                            HorizontalDivider()
+                            if (!needsCustomBaseUrl) {
+                                OutlinedTextField(
+                                    value = baseUrl,
+                                    onValueChange = { baseUrl = it },
+                                    label = { Text("API Base URL（已预填官方地址）", maxLines = 1) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            Text("查额方式", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                BillingProbe.entries.forEach { probe ->
+                                    FilterChip(
+                                        selected = billingProbe == probe,
+                                        onClick = { billingProbe = probe },
+                                        label = { Text(probe.displayLabel(), maxLines = 1, softWrap = false) },
+                                    )
+                                }
+                            }
+
+                            if (billingProbe == BillingProbe.CUSTOM) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .hubContainer(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainer,
+                                        )
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text("自定义查额（JSON Pointer）", style = MaterialTheme.typography.labelLarge)
+                                    OutlinedTextField(
+                                        value = customPath,
+                                        onValueChange = { customPath = it },
+                                        label = { Text("路径 *（如 /billing/wallet）", maxLines = 1) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = customRemainingPtr,
+                                        onValueChange = { customRemainingPtr = it },
+                                        label = { Text("剩余量 Pointer *", maxLines = 1) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = customLimitPtr,
+                                            onValueChange = { customLimitPtr = it },
+                                            label = { Text("限额 Pointer", maxLines = 1) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        OutlinedTextField(
+                                            value = customCurrency,
+                                            onValueChange = { customCurrency = it.uppercase() },
+                                            label = { Text("币种", maxLines = 1) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = customResetPtr,
+                                        onValueChange = { customResetPtr = it },
+                                        label = { Text("重置时间 Pointer（可选）", maxLines = 1) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("加入本地反代网关（Pocket Relay）", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "仅在 127.0.0.1 本地代理时参与调度",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(checked = relayEnabled, onCheckedChange = { relayEnabled = it })
+                            }
+
+                            if (relayEnabled || enabledRoutes.isNotEmpty() || upstreamRoutes.isNotEmpty()) {
+                                Text("入站接收协议", style = MaterialTheme.typography.labelLarge)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    RelayRoute.entries.forEach { route ->
+                                        FilterChip(
+                                            selected = route in enabledRoutes,
+                                            onClick = {
+                                                enabledRoutes = if (route in enabledRoutes) {
+                                                    enabledRoutes - route
+                                                } else {
+                                                    enabledRoutes + route
+                                                }
+                                            },
+                                            label = { Text(route.displayLabel(), maxLines = 1, softWrap = false) },
+                                        )
+                                    }
+                                }
+
+                                Text("上游原生协议（留空沿用入站）", style = MaterialTheme.typography.labelLarge)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    RelayRoute.entries.forEach { route ->
+                                        FilterChip(
+                                            selected = route in upstreamRoutes,
+                                            onClick = {
+                                                upstreamRoutes = if (route in upstreamRoutes) {
+                                                    upstreamRoutes - route
+                                                } else {
+                                                    upstreamRoutes + route
+                                                }
+                                            },
+                                            label = { Text(route.displayLabel(), maxLines = 1, softWrap = false) },
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = poolIdsText,
+                                        onValueChange = { poolIdsText = it },
+                                        label = { Text("调度池", maxLines = 1) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedTextField(
+                                        value = concurrencyText,
+                                        onValueChange = { concurrencyText = it.filter(Char::isDigit) },
+                                        label = { Text("并发上限", maxLines = 1) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.width(110.dp),
+                                    )
+                                }
+
+                                OutlinedTextField(
+                                    value = modelAliasesText,
+                                    onValueChange = { modelAliasesText = it },
+                                    label = { Text("模型别名（每行 alias=real-model）", maxLines = 1) },
+                                    minLines = 2,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("请求类型（防 4× 扣费）", style = MaterialTheme.typography.labelLarge)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterChip(
+                                            selected = requestType == "standard",
+                                            onClick = { requestType = "standard" },
+                                            label = { Text("standard", maxLines = 1, softWrap = false) },
+                                        )
+                                        FilterChip(
+                                            selected = requestType == "agent",
+                                            onClick = { requestType = "agent" },
+                                            label = { Text("agent", maxLines = 1, softWrap = false) },
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("HTTP 400 触发账号冷却", style = MaterialTheme.typography.bodyMedium)
+                                    Switch(checked = http400Cooldown, onCheckedChange = { http400Cooldown = it })
+                                }
+                            }
                         }
                     }
                 }
@@ -636,14 +746,14 @@ fun AccountEditorSheet(
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
-                        Text("取消")
+                        Text("取消", maxLines = 1, softWrap = false)
                     }
                     Button(
                         enabled = !saving,
                         onClick = {
                             val trimmedTitle = title.trim()
                             if (trimmedTitle.isEmpty()) {
-                                validationError = "请填写账号标识或名称"
+                                validationError = if (activeCategory == Category.EMAIL) "请填写邮箱地址" else "请填写账号名称或邮箱"
                                 return@Button
                             }
                             val trimmedBaseUrl = baseUrl.trim()
@@ -652,7 +762,7 @@ fun AccountEditorSheet(
                                 if (parsed == null || !parsed.isHttps || parsed.username.isNotEmpty() ||
                                     parsed.password.isNotEmpty() || parsed.query != null || parsed.fragment != null
                                 ) {
-                                    validationError = "API Base URL 必须为合法的 HTTPS 地址，且不能包含查询参数、锚点或内嵌凭据"
+                                    validationError = "API Base URL 必须为合法的 HTTPS 地址，且不能包含查询参数或锚点"
                                     return@Button
                                 }
                             }
@@ -739,12 +849,18 @@ fun AccountEditorSheet(
                                 http400TriggersCooldown = http400Cooldown,
                             )
 
-                            val hasAnyCredentialInput = listOf(apiKey, username, password, oauthClientId, totpSecret)
+                            // For email accounts, auto-use the entered email address as IMAP username when not overridden.
+                            val resolvedUsername = when {
+                                customUsername.isNotBlank() -> customUsername.trim()
+                                activeCategory == Category.EMAIL && (!isEditing || password.isNotBlank() || oauthClientId.isNotBlank()) -> trimmedTitle
+                                else -> null
+                            }
+                            val hasAnyCredentialInput = listOf(apiKey, resolvedUsername.orEmpty(), password, oauthClientId, totpSecret)
                                 .any { it.isNotBlank() }
                             val credentialsToSave = if (hasAnyCredentialInput) {
                                 Credentials(
                                     apiKey = apiKey.trim().ifBlank { null },
-                                    username = username.trim().ifBlank { null },
+                                    username = resolvedUsername,
                                     password = password.ifBlank { null },
                                     oauthClientId = oauthClientId.trim().ifBlank { null },
                                     totpSecret = totpSecret.trim().ifBlank { null },
@@ -752,6 +868,12 @@ fun AccountEditorSheet(
                             } else {
                                 null
                             }
+                            val shouldAutoProbe = !isEditing &&
+                                autoProbeOnSave &&
+                                isApiAccount &&
+                                trimmedBaseUrl.isNotEmpty() &&
+                                apiKey.isNotBlank()
+
                             validationError = null
                             saving = true
                             scope.launch {
@@ -759,6 +881,7 @@ fun AccountEditorSheet(
                                 saving = false
                                 result.onSuccess {
                                     onDismiss()
+                                    if (shouldAutoProbe) onAutoProbe(updatedAccount.id)
                                 }.onFailure { err ->
                                     validationError = err.message ?: "无法保存账号，请检查必填项和 API 地址"
                                 }
@@ -769,15 +892,30 @@ fun AccountEditorSheet(
                             .heightIn(min = 48.dp),
                     ) {
                         Text(
-                            when {
+                            text = when {
                                 saving -> "保存中…"
                                 isEditing -> "保存修改"
                                 else -> "保存账号"
                             },
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
             }
         }
+    }
+}
+
+private fun detectApiKeyHint(key: String): String? {
+    val trimmed = key.trim()
+    return when {
+        trimmed.startsWith("sk-ant-") -> "Anthropic Claude 密钥格式"
+        trimmed.startsWith("sk-or-") -> "OpenRouter 密钥格式"
+        trimmed.startsWith("AIza") -> "Google Gemini / AI Studio 密钥格式"
+        trimmed.startsWith("gsk_") -> "Groq 密钥格式"
+        trimmed.startsWith("sk-proj-") -> "OpenAI Project 密钥格式"
+        trimmed.startsWith("sk-") && trimmed.length >= 20 -> "OpenAI 兼容 Bearer 密钥格式"
+        else -> null
     }
 }

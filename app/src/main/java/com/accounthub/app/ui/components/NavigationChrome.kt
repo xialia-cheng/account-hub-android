@@ -238,7 +238,7 @@ fun HubTopBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
-                placeholder = { Text("检索账号、平台、等级、备注或分组") },
+                placeholder = { Text("搜索账号、平台或备注", maxLines = 1) },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },

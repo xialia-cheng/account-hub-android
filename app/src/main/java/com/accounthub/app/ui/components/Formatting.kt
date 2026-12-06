@@ -26,8 +26,8 @@ fun Category.displayLabel(): String = when (this) {
 
 fun GroupBy.displayLabel(): String = when (this) {
     GroupBy.NONE -> "默认"
-    GroupBy.TIER -> "按等级"
-    GroupBy.CUSTOM_GROUP -> "按分组"
+    GroupBy.TIER -> "等级"
+    GroupBy.CUSTOM_GROUP -> "分组"
 }
 
 fun FontScale.displayLabel(): String = when (this) {

@@ -306,6 +306,81 @@ fun ExpressiveChip(
     }
 }
 
+@Composable
+fun <T> HubSegmentedControl(
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
+) {
+    val haptics = rememberHubHaptics()
+    val outerShape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = modifier
+            .hubContainer(
+                shape = outerShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderAlpha = 0.28f,
+            )
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEach { option ->
+            val isSelected = option == selected
+            val bgColor by animateColorAsState(
+                targetValue = if (isSelected) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    Color.Transparent
+                },
+                animationSpec = HubMotion.lessSpringySpec(),
+                label = "segBg",
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (isSelected) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                animationSpec = HubMotion.lessSpringySpec(),
+                label = "segText",
+            )
+            val itemModifier = if (fillWidth) {
+                Modifier.weight(1f)
+            } else {
+                Modifier
+            }
+            Box(
+                modifier = itemModifier
+                    .defaultMinSize(minHeight = 40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(bgColor)
+                    .clickable(role = Role.Button) {
+                        if (!isSelected) {
+                            haptics.click()
+                            onSelect(option)
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = labelOf(option),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = textColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ExpressiveLoadingBadge(
