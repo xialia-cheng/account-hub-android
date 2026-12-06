@@ -53,19 +53,19 @@ class RelayIntegrationTest {
                     assertEquals("Bearer key-for-secondary", sent.getHeader("Authorization"))
                     assertTrue(sent.body.readUtf8().contains("\"model\":\"real-model\""))
                     assertEquals(1, primary.requestCount)
+                    val log = kotlinx.coroutines.withTimeout(5_000) {
+                        while (repository.logs.value.none { it.statusCode == 200 }) {
+                            kotlinx.coroutines.delay(20)
+                        }
+                        repository.logs.value.single { it.statusCode == 200 }
+                    }
+                    assertEquals("real-model", log.resolvedModel)
+                    assertEquals("fast", log.requestedAlias)
+                    assertEquals(12, log.promptTokens)
+                    assertEquals(3, log.completionTokens)
                 } finally {
                     relay.stop()
                 }
-                val log = kotlinx.coroutines.withTimeout(2_000) {
-                    while (repository.logs.value.none { it.statusCode == 200 }) {
-                        kotlinx.coroutines.delay(20)
-                    }
-                    repository.logs.value.single { it.statusCode == 200 }
-                }
-                assertEquals("real-model", log.resolvedModel)
-                assertEquals("fast", log.requestedAlias)
-                assertEquals(12, log.promptTokens)
-                assertEquals(3, log.completionTokens)
             }
         }
     }
