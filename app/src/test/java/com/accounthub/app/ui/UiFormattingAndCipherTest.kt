@@ -96,4 +96,28 @@ class UiFormattingAndCipherTest {
         assertTrue(Credentials(totpSecret = "SECRET").hasAnySecret())
         assertEquals("plain", NoOpCredentialCipher.decrypt(NoOpCredentialCipher.encrypt("plain")))
     }
+
+    @Test
+    fun allProvidersHaveOfficialBrandIcons() {
+        val providersFile = java.io.File("src/main/assets/providers.json")
+        val presets = com.accounthub.app.data.preset.ProviderPresetLoader.parse(providersFile.readText())
+        assertEquals(74, presets.size)
+        presets.forEach { preset ->
+            val asset = com.accounthub.app.ui.components.brandAssetFor(preset.id)
+            when (asset) {
+                is com.accounthub.app.ui.components.BrandAsset.Png -> {
+                    val light = java.io.File("src/main/assets/brand_icons/${asset.filename}")
+                    assertTrue("Missing official light icon for ${preset.id}: ${light.path}", light.isFile)
+                    if (asset.hasDarkVariant) {
+                        val dark = java.io.File("src/main/assets/brand_icons/dark/${asset.filename}")
+                        assertTrue("Missing official dark icon for ${preset.id}: ${dark.path}", dark.isFile)
+                    }
+                }
+                is com.accounthub.app.ui.components.BrandAsset.Vector -> {
+                    val xml = java.io.File("src/main/res/drawable/${asset.drawableName}.xml")
+                    assertTrue("Missing official vector icon for ${preset.id}: ${xml.path}", xml.isFile)
+                }
+            }
+        }
+    }
 }

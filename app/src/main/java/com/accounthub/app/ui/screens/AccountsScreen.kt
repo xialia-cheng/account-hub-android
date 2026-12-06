@@ -212,12 +212,15 @@ fun AccountsScreen(
                     .fillMaxWidth()
                     .padding(bottom = if (isSegmentedGroups) 6.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = "共 ${state.accounts.size} 个账号",
                     style = MaterialTheme.typography.labelLarge.tabularNumbers,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 SingleChoiceSegmentedButtonRow {
                     GroupBy.entries.forEachIndexed { index, groupBy ->
@@ -227,11 +230,19 @@ fun AccountsScreen(
                                 haptics.click()
                                 onSelectGrouping(groupBy)
                             },
+                            icon = {},
                             shape = SegmentedButtonDefaults.itemShape(
                                 index = index,
                                 count = GroupBy.entries.size,
                             ),
-                            label = { Text(groupBy.displayLabel()) },
+                            label = {
+                                Text(
+                                    text = groupBy.displayLabel(),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                         )
                     }
                 }

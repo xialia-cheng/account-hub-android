@@ -75,11 +75,12 @@ fun SettingsScreen(
                                 haptics.click()
                                 onSelectTheme(pref)
                             },
+                            icon = {},
                             shape = SegmentedButtonDefaults.itemShape(
                                 index = index,
                                 count = ThemePreference.entries.size,
                             ),
-                            label = { Text(pref.displayLabel()) },
+                            label = { Text(pref.displayLabel(), maxLines = 1, softWrap = false) },
                         )
                     }
                 }
@@ -108,11 +109,12 @@ fun SettingsScreen(
                                 haptics.click()
                                 onSelectFontScale(scale)
                             },
+                            icon = {},
                             shape = SegmentedButtonDefaults.itemShape(
                                 index = index,
                                 count = FontScale.entries.size,
                             ),
-                            label = { Text(scale.displayLabel()) },
+                            label = { Text(scale.displayLabel(), maxLines = 1, softWrap = false) },
                         )
                     }
                 }
