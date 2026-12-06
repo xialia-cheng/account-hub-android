@@ -64,6 +64,7 @@ import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.agslEnergySheen
 import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.formatLogTime
+import com.accounthub.app.ui.components.guideForExportTarget
 import com.accounthub.app.ui.components.horizontalFadingEdge
 import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.components.pathHint
@@ -376,6 +377,40 @@ fun RelayScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
+                val exportGuide = remember(selectedTarget) {
+                    guideForExportTarget(selectedTarget)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hubContainer(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            borderAlpha = 0.22f,
+                        )
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = exportGuide.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    exportGuide.steps.forEachIndexed { idx, step ->
+                        Text(
+                            text = "${idx + 1}. $step",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    exportGuide.tips?.let { tip ->
+                        Text(
+                            text = "提示：$tip",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = RoundedCornerShape(14.dp),

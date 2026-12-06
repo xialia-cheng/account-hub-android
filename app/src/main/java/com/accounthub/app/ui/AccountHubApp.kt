@@ -268,6 +268,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 onNewAccount = hub::newAccount,
                 onSaveAndVerify = hub::saveAndVerify,
                 onAutoProbe = { id -> hub.probe(id, discoverModels = true) },
+                onOpenUrl = ::openConsole,
                 onDismiss = {
                     showEditor = false
                     editingAccount = null

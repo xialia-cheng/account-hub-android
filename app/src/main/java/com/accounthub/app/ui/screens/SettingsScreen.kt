@@ -9,14 +9,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +41,7 @@ import com.accounthub.app.domain.model.FontScale
 import com.accounthub.app.ui.ThemePreference
 import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
+import com.accounthub.app.ui.components.allImportGuideSections
 import com.accounthub.app.ui.components.description
 import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.hubContainer
@@ -42,6 +57,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
+    var showGuideDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -52,7 +68,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 0, size = 3))
+                    .hubContainer(shape = HubShapes.byIndex(index = 0, size = 4))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -81,7 +97,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 1, size = 3))
+                    .hubContainer(shape = HubShapes.byIndex(index = 1, size = 4))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -154,11 +170,38 @@ fun SettingsScreen(
             }
         }
 
+        item(key = "import_guide_card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hubContainer(shape = HubShapes.byIndex(index = 2, size = 4))
+                    .padding(density.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("全量导入教程", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "覆盖邮箱应用密码、OAuth 2.0、网页会员 2FA、官方 API、中转站自定义查额与反代客户端导入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilledTonalButton(
+                    onClick = { showGuideDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("查看全部 6 类导入教程")
+                }
+            }
+        }
+
         item(key = "security_about_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.byIndex(index = 2, size = 3))
+                    .hubContainer(shape = HubShapes.byIndex(index = 3, size = 4))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -176,5 +219,48 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showGuideDialog) {
+        val guides = remember { allImportGuideSections() }
+        AlertDialog(
+            onDismissRequest = { showGuideDialog = false },
+            title = { Text("全量导入方式教程") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    guides.forEachIndexed { idx, guide ->
+                        if (idx > 0) HorizontalDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = guide.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = guide.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            guide.steps.forEachIndexed { stepIdx, step ->
+                                Text(
+                                    text = "${stepIdx + 1}. $step",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showGuideDialog = false }) {
+                    Text("我知道了")
+                }
+            },
+        )
     }
 }

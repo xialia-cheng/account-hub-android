@@ -46,13 +46,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk account-hub-v0.1.0-release.apk
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          NOTES="Android 原生 M3/M3e 固定签名 Release 安装包（R8 瘦身、内置全部 74 项平台官方图标与内置导入教程）。\n\n- 最新构建提交：\`${SHORT_SHA}\`\n- 构建时间：\`${BUILD_TIME}\`"
           if gh release view v0.1.0 >/dev/null 2>&1; then
             gh release upload v0.1.0 account-hub-v0.1.0-release.apk --clobber
+            gh release edit v0.1.0 --title "账号中枢 v0.1.0 (${SHORT_SHA})" --notes "$(printf '%b' "$NOTES")"
           else
             gh release create v0.1.0 account-hub-v0.1.0-release.apk \
               --target main \
-              --title "账号中枢 v0.1.0" \
-              --notes "Android 原生 M3/M3e 测试安装包（R8 瘦身、永久固定签名，内置全部 74 项平台官方图标）。"
+              --title "账号中枢 v0.1.0 (${SHORT_SHA})" \
+              --notes "$(printf '%b' "$NOTES")"
           fi
 
   emulator-test:

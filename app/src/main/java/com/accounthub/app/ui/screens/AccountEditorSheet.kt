@@ -18,17 +18,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,8 +69,11 @@ import com.accounthub.app.domain.model.RelayRoute
 import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.displayLabel
+import com.accounthub.app.ui.components.extractTotpSecret
+import com.accounthub.app.ui.components.guideForPreset
 import com.accounthub.app.ui.components.horizontalFadingEdge
 import com.accounthub.app.ui.components.hubContainer
+import com.accounthub.app.ui.components.sanitizeAppPassword
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -78,6 +85,7 @@ fun AccountEditorSheet(
     onNewAccount: (ProviderPreset, String) -> Account,
     onSaveAndVerify: suspend (Account, Credentials?) -> Result<Unit>,
     onAutoProbe: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -102,6 +110,7 @@ fun AccountEditorSheet(
                 ),
         )
     }
+    var showGuide by remember(editingAccount, selectedPreset) { mutableStateOf(false) }
 
     var title by remember(editingAccount) { mutableStateOf(editingAccount?.title.orEmpty()) }
     var planTier by remember(editingAccount) { mutableStateOf(editingAccount?.planTier.orEmpty()) }
@@ -380,6 +389,98 @@ fun AccountEditorSheet(
                     }
                 }
 
+                val guide = remember(activePreset, activeAuthType, billingProbe) {
+                    guideForPreset(activePreset, activeAuthType, billingProbe)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hubContainer(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            borderAlpha = 0.25f,
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { showGuide = !showGuide }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "如何获取凭据？${guide.title}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = if (showGuide) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = showGuide,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = guide.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            guide.steps.forEachIndexed { idx, step ->
+                                Text(
+                                    text = "${idx + 1}. $step",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            guide.tips?.let { tip ->
+                                Text(
+                                    text = "提示：$tip",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            val actionUrl = guide.actionUrl
+                            val actionLabel = guide.actionLabel
+                            if (!actionUrl.isNullOrBlank() && !actionLabel.isNullOrBlank()) {
+                                FilledTonalButton(
+                                    onClick = { onOpenUrl(actionUrl) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp)
+                                        .heightIn(min = 44.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.OpenInBrowser,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(actionLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 when (activeAuthType) {
                     AuthType.IMAP_APP_PASSWORD -> {
                         OutlinedTextField(
@@ -390,6 +491,15 @@ fun AccountEditorSheet(
                                     text = if (isEditing) "新应用密码 / 授权码（留空保留原密码）" else "应用专用密码 / 授权码",
                                     maxLines = 1,
                                 )
+                            },
+                            supportingText = {
+                                val cleanedLen = sanitizeAppPassword(password).length
+                                val hint = if (password.any(Char::isWhitespace) && cleanedLen > 0) {
+                                    "保存时将自动去除空格（清理后 $cleanedLen 位）"
+                                } else {
+                                    "粘贴 16 位应用密码 / 授权码时将自动去除空格"
+                                }
+                                Text(hint)
                             },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
@@ -412,10 +522,21 @@ fun AccountEditorSheet(
                         )
                     }
                     AuthType.WEB_TOTP -> {
+                        val cleanedTotp = remember(totpSecret) { extractTotpSecret(totpSecret) }
                         OutlinedTextField(
                             value = totpSecret,
                             onValueChange = { totpSecret = it },
                             label = { Text("2FA TOTP 密钥（可选，Base32）", maxLines = 1) },
+                            supportingText = {
+                                val msg = when {
+                                    totpSecret.trim().startsWith("otpauth://", ignoreCase = true) && cleanedTotp.isNotEmpty() ->
+                                        "已从 otpauth:// 链接自动提取 Base32 密钥（${cleanedTotp.length} 位）"
+                                    (totpSecret.contains('-') || totpSecret.any(Char::isWhitespace)) && cleanedTotp.isNotEmpty() ->
+                                        "保存时将自动清理横杠与空格（${cleanedTotp.length} 位 Base32）"
+                                    else -> "支持直接粘贴 Base32 密钥或 otpauth:// 二维码链接"
+                                }
+                                Text(msg)
+                            },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
@@ -855,15 +976,22 @@ fun AccountEditorSheet(
                                 activeCategory == Category.EMAIL && (!isEditing || password.isNotBlank() || oauthClientId.isNotBlank()) -> trimmedTitle
                                 else -> null
                             }
-                            val hasAnyCredentialInput = listOf(apiKey, resolvedUsername.orEmpty(), password, oauthClientId, totpSecret)
-                                .any { it.isNotBlank() }
+                            val cleanedPassword = sanitizeAppPassword(password).ifBlank { null }
+                            val cleanedTotp = extractTotpSecret(totpSecret).ifBlank { null }
+                            val hasAnyCredentialInput = listOf(
+                                apiKey,
+                                resolvedUsername.orEmpty(),
+                                cleanedPassword.orEmpty(),
+                                oauthClientId,
+                                cleanedTotp.orEmpty(),
+                            ).any { it.isNotBlank() }
                             val credentialsToSave = if (hasAnyCredentialInput) {
                                 Credentials(
                                     apiKey = apiKey.trim().ifBlank { null },
                                     username = resolvedUsername,
-                                    password = password.ifBlank { null },
+                                    password = cleanedPassword,
                                     oauthClientId = oauthClientId.trim().ifBlank { null },
-                                    totpSecret = totpSecret.trim().ifBlank { null },
+                                    totpSecret = cleanedTotp,
                                 )
                             } else {
                                 null

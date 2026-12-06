@@ -118,6 +118,27 @@ class UiFormattingAndCipherTest {
                     assertTrue("Missing official vector icon for ${preset.id}: ${xml.path}", xml.isFile)
                 }
             }
+            val guide = com.accounthub.app.ui.components.guideForPreset(preset, preset.authType, preset.probe)
+            assertTrue("Missing guide steps for ${preset.id}", guide.steps.isNotEmpty())
         }
+    }
+
+    @Test
+    fun smartPasteSanitizesAppPasswordAndTotpUri() {
+        assertEquals(
+            "abcdefghijklmnop",
+            com.accounthub.app.ui.components.sanitizeAppPassword("abcd efgh ijkl mnop\n"),
+        )
+        assertEquals(
+            "JBSWY3DPEHPK3PXP",
+            com.accounthub.app.ui.components.extractTotpSecret("jbsw-y3dp ehpk-3pxp"),
+        )
+        assertEquals(
+            "JBSWY3DPEHPK3PXP",
+            com.accounthub.app.ui.components.extractTotpSecret(
+                "otpauth://totp/OpenAI:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=OpenAI",
+            ),
+        )
+        assertTrue(com.accounthub.app.ui.components.allImportGuideSections().size == 6)
     }
 }
