@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import com.accounthub.app.AccountHubApplication
+import com.accounthub.app.R
 import com.accounthub.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,24 +22,19 @@ import kotlinx.coroutines.launch
 class RelayForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var activePort: Int = DEFAULT_PORT
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            val app = application as? AccountHubApplication
-            serviceScope.launch {
-                runCatching {
-                    app?.relay?.stop()
-                    val port = intent.getIntExtra(EXTRA_PORT, DEFAULT_PORT)
-                    app?.preferences?.setRelay(false, port)
-                }
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+            stopRelayAndSelf(intent.getIntExtra(EXTRA_PORT, activePort))
             return START_NOT_STICKY
         }
 
-        val port = intent?.getIntExtra(EXTRA_PORT, DEFAULT_PORT) ?: DEFAULT_PORT
+        val port = intent?.getIntExtra(EXTRA_PORT, DEFAULT_PORT) ?: return START_NOT_STICKY
+        activePort = port
         ensureChannel()
         val notification = buildNotification(port)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -50,12 +46,28 @@ class RelayForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopRelayAndSelf(activePort)
     }
 
     override fun onDestroy() {
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun stopRelayAndSelf(port: Int) {
+        val app = application as? AccountHubApplication
+        serviceScope.launch {
+            runCatching {
+                app?.relay?.stop()
+                app?.preferences?.setRelay(false, port)
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun ensureChannel() {
@@ -90,7 +102,7 @@ class RelayForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setSmallIcon(R.drawable.ic_relay_notification)
             .setContentTitle("Pocket Relay 运行中")
             .setContentText("仅监听 127.0.0.1:$port · 点击返回账号中枢")
             .setOngoing(true)

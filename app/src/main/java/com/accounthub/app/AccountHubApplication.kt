@@ -19,8 +19,9 @@ import java.util.concurrent.TimeUnit
 
 internal class AccountHubApplication : Application() {
     private val database by lazy { Room.databaseBuilder(this, AppDatabase::class.java, "account_hub.db").build() }
-    val repository by lazy { RoomAccountRepository(database, KeystoreCredentialCipher()) }
-    val preferences by lazy { Preferences(this) }
+    private val credentialCipher by lazy { KeystoreCredentialCipher() }
+    val repository by lazy { RoomAccountRepository(database, credentialCipher) }
+    val preferences by lazy { Preferences(this, credentialCipher) }
     val presets by lazy { ProviderPresetLoader.parse(readAsset("providers.json")) }
     private val benchmarks by lazy { BenchmarkLoader.parse(readAsset("quota_benchmarks.json")) }
     private val http by lazy {

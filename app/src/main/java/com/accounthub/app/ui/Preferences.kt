@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.accounthub.app.data.local.CredentialCipher
+import com.accounthub.app.data.local.NoOpCredentialCipher
 import com.accounthub.app.domain.model.FontScale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -22,7 +24,10 @@ data class HubPreferences(
 
 private val Context.hubDataStore by preferencesDataStore("account_hub")
 
-internal class Preferences(context: Context) {
+internal class Preferences(
+    context: Context,
+    private val cipher: CredentialCipher = NoOpCredentialCipher,
+) {
     private val store = context.applicationContext.hubDataStore
     private val font = stringPreferencesKey("font_scale")
     private val theme = stringPreferencesKey("theme")
@@ -55,9 +60,13 @@ internal class Preferences(context: Context) {
     }
 
     suspend fun relayToken(): String {
-        val data = store.edit {
-            if (it[token] == null) it[token] = UUID.randomUUID().toString() + UUID.randomUUID().toString()
+        val data = store.edit { prefs ->
+            val current = prefs[token]
+            if (current == null) {
+                val generated = UUID.randomUUID().toString() + UUID.randomUUID().toString()
+                prefs[token] = cipher.encrypt(generated)
+            }
         }
-        return requireNotNull(data[token])
+        return cipher.decrypt(requireNotNull(data[token]))
     }
 }
