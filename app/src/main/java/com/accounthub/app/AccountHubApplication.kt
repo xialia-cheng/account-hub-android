@@ -9,6 +9,7 @@ import com.accounthub.app.data.repository.RoomAccountRepository
 import com.accounthub.app.domain.adapter.AuthAdapter
 import com.accounthub.app.domain.adapter.MailAdapter
 import com.accounthub.app.domain.adapter.QuotaProbeAdapter
+import com.accounthub.app.domain.estimator.ModelsDevCatalog
 import com.accounthub.app.domain.estimator.QuotaService
 import com.accounthub.app.gateway.RelayServer
 import com.accounthub.app.ui.Preferences
@@ -31,6 +32,7 @@ internal class AccountHubApplication : Application() {
         val probeHttp = http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
         QuotaService(repository, QuotaProbeAdapter(probeHttp), benchmarks)
     }
+    val modelCatalog by lazy { ModelsDevCatalog(http.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()) }
     val relay by lazy { RelayServer(repository, http) }
     val auth by lazy { AuthAdapter(this, repository) }
     val mail by lazy { MailAdapter() }

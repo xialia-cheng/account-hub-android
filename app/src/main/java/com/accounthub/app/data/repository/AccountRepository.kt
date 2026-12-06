@@ -10,6 +10,7 @@ import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.BillingProbe
 import com.accounthub.app.domain.model.Category
 import com.accounthub.app.domain.model.Credentials
+import com.accounthub.app.domain.model.CustomBillingProbe
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import kotlinx.coroutines.flow.Flow
@@ -64,6 +65,8 @@ internal class RoomAccountRepository(private val database: AppDatabase) : Accoun
     override suspend fun save(account: Account, credentials: Credentials?) {
         require(account.id.isNotBlank() && account.presetId.isNotBlank() && account.title.isNotBlank())
         require(account.concurrencyLimit > 0)
+        require(account.billingProbeType != BillingProbe.CUSTOM || account.customBillingProbe != null)
+        account.customBillingProbe?.validate()
         require(account.requestType in setOf("standard", "agent"))
         require(account.poolIds.all(String::isNotBlank) && (!account.relayEnabled || account.poolIds.isNotEmpty()))
         database.withTransaction {
@@ -140,6 +143,7 @@ private fun Account.toEntity(credentialsJson: String) = AccountEntity(
     planTier, expiryDateEpochMs, customNote, customGroup, popularityRank, lastCheckedAt, relayEnabled,
     appJson.encodeToString(poolIds), appJson.encodeToString(enabledRoutes), appJson.encodeToString(modelAliases),
     billingProbeType.name, concurrencyLimit, http400TriggersCooldown, requestType, appJson.encodeToString(quotas), appJson.encodeToString(upstreamRoutes),
+    customBillingProbe?.let { appJson.encodeToString(it) },
 )
 
 private fun AccountEntity.toDomain() = Account(
@@ -147,4 +151,5 @@ private fun AccountEntity.toDomain() = Account(
     planTier, expiryDateEpochMs, customNote, customGroup, popularityRank, lastCheckedAt, relayEnabled,
     appJson.decodeFromString(poolIdsJson), appJson.decodeFromString(enabledRoutesJson), appJson.decodeFromString(modelAliasesJson),
     BillingProbe.valueOf(billingProbeType), concurrencyLimit, http400TriggersCooldown, requestType, appJson.decodeFromString(quotasJson), appJson.decodeFromString(upstreamRoutesJson),
+    customBillingProbeJson?.let { appJson.decodeFromString<CustomBillingProbe>(it) },
 )

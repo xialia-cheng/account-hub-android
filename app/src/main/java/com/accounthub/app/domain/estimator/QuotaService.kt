@@ -4,6 +4,7 @@ import com.accounthub.app.data.preset.QuotaBenchmark
 import com.accounthub.app.data.repository.AccountRepository
 import com.accounthub.app.domain.adapter.QuotaProbeAdapter
 import com.accounthub.app.domain.adapter.QuotaProbeResult
+import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.BillingProbe
 import com.accounthub.app.domain.model.QuotaSource
 import com.accounthub.app.domain.model.QuotaWindow
@@ -17,15 +18,8 @@ class QuotaService(
     suspend fun recordManual(id: String, observation: QuotaWindow) {
         require(observation.id.isNotBlank() && observation.label.isNotBlank() && observation.percent in 0..100)
         val now = clock()
-        repository.updateQuotas(id, now) { current ->
-            val previous = current.quotas.firstOrNull { it.id == observation.id }
-            val updated = if (previous == null) {
-                observation.copy(lastObservedPercent = observation.percent)
-            } else {
-                ResetDetector.observe(previous, observation, now)
-            }
-            current.quotas.filterNot { it.id == updated.id } +
-                updated.copy(confidenceSource = QuotaSource.ESTIMATED)
+        repository.updateQuotas(id, now) { account ->
+            mergeWindows(account, listOf(observation.copy(confidenceSource = QuotaSource.ESTIMATED)), now)
         }
     }
 
@@ -41,38 +35,54 @@ class QuotaService(
             error("Configure the account API URL and key first")
         }
         repository.updateQuotas(id, startedAt) { current ->
-            if (current.baseUrl != account.baseUrl || current.billingProbeType != account.billingProbeType ||
-                repository.credentials(id)?.apiKey != key
-            ) {
+            if (!sameProbeSettings(account, current) || repository.credentials(id)?.apiKey != key) {
                 return@updateQuotas null
             }
-            val observedById = outcome.windows.associateBy(QuotaWindow::id)
-            val knownIds = current.quotas.map(QuotaWindow::id).toSet()
-            val updated = current.quotas.map { previous ->
-                val observed = observedById[previous.id] ?: return@map ResetDetector.project(previous, startedAt)
-                val merged = ResetDetector.observe(previous, observed, startedAt)
-                val benchmark = benchmarks.firstOrNull { it.presetId == current.presetId && it.quotaId == previous.id }
-                val multiplier = merged.modelId?.let { benchmark?.modelMultipliers?.get(it) } ?: 1.0
-                val baseline = previous.tokensPerPercent ?: benchmark?.tokensPerPercent?.div(multiplier)
-                val tokens = if (merged.justReset || current.lastCheckedAt <= 0) {
-                    0L
-                } else {
-                    repository.tokensUsed(id, current.lastCheckedAt, startedAt, merged.modelId)
-                }
-                val calibrated = TokenRunwayEstimator.calibrate(
-                    baseline,
-                    previous.lastObservedPercent ?: previous.percent,
-                    merged.percent,
-                    tokens,
-                )
-                merged.copy(
-                    tokensPerPercent = calibrated,
-                    estimatedTokensRemaining = merged.estimatedTokensRemaining
-                        ?: TokenRunwayEstimator.fromPercent(merged.percent, calibrated),
-                )
-            }
-            updated + outcome.windows.filterNot { it.id in knownIds }.map { it.copy(lastObservedPercent = it.percent) }
+            mergeWindows(current, outcome.windows, startedAt)
+        }
+        val after = repository.findWithCredentials(id)
+        check(after != null && sameProbeSettings(account, after.first) && after.second.apiKey == key) {
+            "Account settings changed during the probe"
         }
         return outcome
     }
+
+    private suspend fun mergeWindows(account: Account, observations: List<QuotaWindow>, now: Long): List<QuotaWindow> {
+        val previousById = account.quotas.associateBy(QuotaWindow::id)
+        val merged = account.quotas.associateByTo(linkedMapOf(), QuotaWindow::id)
+        for (observed in observations) {
+            val previous = previousById[observed.id]
+            val window = previous?.let { ResetDetector.observe(it, observed, now) } ?: observed
+            val benchmark = benchmarks.firstOrNull { it.presetId == account.presetId && it.quotaId == window.id }
+            val multiplier = window.modelId?.let { benchmark?.modelMultipliers?.get(it) } ?: 1.0
+            val sameModel = previous?.modelId == window.modelId
+            val baseline = observed.tokensPerPercent ?: previous?.tokensPerPercent?.takeIf { sameModel }
+                ?: benchmark?.tokensPerPercent?.div(multiplier)
+            val lastObservation = previous?.lastObservedAtEpochMs
+            val before = previous?.lastObservedPercent ?: previous?.percent
+            val calibrated = when {
+                !window.tokenEstimateEnabled -> null
+                sameModel && !window.justReset && before != null && before > window.percent && lastObservation != null && lastObservation < now -> {
+                    val tokens = repository.tokensUsed(account.id, lastObservation, now, window.modelId)
+                    TokenRunwayEstimator.calibrate(baseline, before, window.percent, tokens)
+                }
+                else -> baseline
+            }
+            merged[window.id] = window.copy(
+                lastObservedPercent = window.percent,
+                lastObservedAtEpochMs = now,
+                confidenceSource = observed.confidenceSource,
+                tokensPerPercent = calibrated,
+                estimatedTokensRemaining = window.estimatedTokensRemaining
+                    ?: TokenRunwayEstimator.fromPercent(window.percent, calibrated),
+            )
+        }
+        return merged.values.toList()
+    }
+
+    private fun sameProbeSettings(original: Account, current: Account): Boolean =
+        current.baseUrl == original.baseUrl && current.presetId == original.presetId &&
+            current.billingProbeType == original.billingProbeType &&
+            current.customBillingProbe == original.customBillingProbe &&
+            current.enabledRoutes == original.enabledRoutes && current.upstreamRoutes == original.upstreamRoutes
 }

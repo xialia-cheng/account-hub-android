@@ -1,0 +1,251 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "bb67630925b11150c5317b8fb34d2f64",
+    "entities": [
+      {
+        "tableName": "accounts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `presetId` TEXT NOT NULL, `title` TEXT NOT NULL, `category` TEXT NOT NULL, `authType` TEXT NOT NULL, `baseUrl` TEXT NOT NULL, `credentialsJson` TEXT NOT NULL, `planTier` TEXT NOT NULL, `expiryDateEpochMs` INTEGER, `customNote` TEXT NOT NULL, `customGroup` TEXT NOT NULL, `popularityRank` INTEGER NOT NULL, `lastCheckedAt` INTEGER NOT NULL, `relayEnabled` INTEGER NOT NULL, `poolIdsJson` TEXT NOT NULL, `enabledRoutesJson` TEXT NOT NULL, `modelAliasesJson` TEXT NOT NULL, `billingProbeType` TEXT NOT NULL, `concurrencyLimit` INTEGER NOT NULL, `http400TriggersCooldown` INTEGER NOT NULL, `requestType` TEXT NOT NULL, `quotasJson` TEXT NOT NULL, `upstreamRoutesJson` TEXT NOT NULL, `customBillingProbeJson` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "presetId",
+            "columnName": "presetId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "category",
+            "columnName": "category",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "authType",
+            "columnName": "authType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "baseUrl",
+            "columnName": "baseUrl",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "credentialsJson",
+            "columnName": "credentialsJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "planTier",
+            "columnName": "planTier",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expiryDateEpochMs",
+            "columnName": "expiryDateEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "customNote",
+            "columnName": "customNote",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "customGroup",
+            "columnName": "customGroup",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "popularityRank",
+            "columnName": "popularityRank",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastCheckedAt",
+            "columnName": "lastCheckedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relayEnabled",
+            "columnName": "relayEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "poolIdsJson",
+            "columnName": "poolIdsJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enabledRoutesJson",
+            "columnName": "enabledRoutesJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelAliasesJson",
+            "columnName": "modelAliasesJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "billingProbeType",
+            "columnName": "billingProbeType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "concurrencyLimit",
+            "columnName": "concurrencyLimit",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "http400TriggersCooldown",
+            "columnName": "http400TriggersCooldown",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestType",
+            "columnName": "requestType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quotasJson",
+            "columnName": "quotasJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "upstreamRoutesJson",
+            "columnName": "upstreamRoutesJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "customBillingProbeJson",
+            "columnName": "customBillingProbeJson",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "request_logs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`traceId` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `route` TEXT NOT NULL, `requestedAlias` TEXT NOT NULL, `resolvedModel` TEXT NOT NULL, `accountId` TEXT NOT NULL, `latencyMs` INTEGER NOT NULL, `promptTokens` INTEGER NOT NULL, `completionTokens` INTEGER NOT NULL, `statusCode` INTEGER NOT NULL, PRIMARY KEY(`traceId`))",
+        "fields": [
+          {
+            "fieldPath": "traceId",
+            "columnName": "traceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timestamp",
+            "columnName": "timestamp",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "route",
+            "columnName": "route",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestedAlias",
+            "columnName": "requestedAlias",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resolvedModel",
+            "columnName": "resolvedModel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "accountId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "latencyMs",
+            "columnName": "latencyMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "promptTokens",
+            "columnName": "promptTokens",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completionTokens",
+            "columnName": "completionTokens",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "statusCode",
+            "columnName": "statusCode",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "traceId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_request_logs_accountId_timestamp",
+            "unique": false,
+            "columnNames": [
+              "accountId",
+              "timestamp"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_request_logs_accountId_timestamp` ON `${TABLE_NAME}` (`accountId`, `timestamp`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'bb67630925b11150c5317b8fb34d2f64')"
+    ]
+  }
+}

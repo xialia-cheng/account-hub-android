@@ -14,6 +14,7 @@ import com.accounthub.app.domain.adapter.MailPage
 import com.accounthub.app.domain.adapter.OAuthConfiguration
 import com.accounthub.app.domain.adapter.QuotaProbeResult
 import com.accounthub.app.domain.adapter.TotpGenerator
+import com.accounthub.app.domain.estimator.ModelRate
 import com.accounthub.app.domain.estimator.ResetDetector
 import com.accounthub.app.domain.estimator.TokenRunwayEstimator
 import com.accounthub.app.domain.model.Account
@@ -169,11 +170,22 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         outputShare: Double,
     ): Map<String, Long> {
         val rate = TokenRunwayEstimator.parseModelsDevRate(catalog, provider, model) ?: return emptyMap()
-        return selection.value.quotaResults[id]?.balances.orEmpty().mapNotNull { balance ->
+        return estimateBalances(id, rate, outputShare)
+    }
+
+    suspend fun estimateBalanceTokens(id: String, provider: String, model: String, outputShare: Double): Map<String, Long> {
+        val account = app.repository.find(id) ?: return emptyMap()
+        if (selection.value.quotaResults[id]?.balances.isNullOrEmpty()) return emptyMap()
+        val modelId = account.modelAliases[model] ?: model
+        val rate = app.modelCatalog.rate(provider, modelId) ?: return emptyMap()
+        return estimateBalances(id, rate, outputShare)
+    }
+
+    private fun estimateBalances(id: String, rate: ModelRate, outputShare: Double): Map<String, Long> =
+        selection.value.quotaResults[id]?.balances.orEmpty().mapNotNull { balance ->
             TokenRunwayEstimator.fromBalance(balance.amount, balance.currency, rate, outputShare)
                 ?.let { balance.currency to it }
         }.toMap()
-    }
 
     suspend fun generateTotp(id: String, nowSeconds: Long = System.currentTimeMillis() / 1000): String {
         val secret = app.repository.credentials(id)?.totpSecret ?: error("TOTP secret missing")

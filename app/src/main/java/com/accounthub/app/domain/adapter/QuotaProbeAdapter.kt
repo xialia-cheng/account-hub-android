@@ -5,20 +5,27 @@ import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.BillingProbe
 import com.accounthub.app.domain.model.QuotaSource
 import com.accounthub.app.domain.model.QuotaWindow
+import com.accounthub.app.domain.model.RelayRoute
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.time.Instant
 import kotlin.math.roundToInt
 
 data class MonetaryBalance(val amount: Double, val currency: String)
+
+enum class RouteEvidence { OPTIONS_ALLOW, GEMINI_MODEL_CAPABILITIES }
 
 data class QuotaProbeResult(
     val source: BillingProbe,
@@ -26,22 +33,24 @@ data class QuotaProbeResult(
     val balances: List<MonetaryBalance> = emptyList(),
     val modelIds: List<String> = emptyList(),
     val isModelListAvailable: Boolean = false,
+    val routeEvidence: Map<RelayRoute, RouteEvidence> = emptyMap(),
 )
 
 class QuotaProbeAdapter(httpClient: OkHttpClient) {
     private val http = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
-    suspend fun probe(account: Account, apiKey: String, discoverModels: Boolean = false): QuotaProbeResult {
-        if (account.billingProbeType == BillingProbe.LOCAL && !discoverModels) {
-            return QuotaProbeResult(BillingProbe.LOCAL)
+    suspend fun probe(account: Account, apiKey: String, discoverModels: Boolean = false): QuotaProbeResult = coroutineScope {
+        if (account.billingProbeType == BillingProbe.LOCAL && !discoverModels) return@coroutineScope QuotaProbeResult(BillingProbe.LOCAL)
+        require(apiKey.isNotBlank())
+        val baseUrl = providerBase(account.baseUrl)
+        val discovery = if (discoverModels || account.billingProbeType == BillingProbe.AUTO) {
+            async { discover(account, baseUrl, apiKey) }
+        } else {
+            null
         }
-        require(account.baseUrl.startsWith("https://") && apiKey.isNotBlank())
-        val url = account.baseUrl.trimEnd('/')
+
+        val url = baseUrl.toString().trimEnd('/')
         val base = url.removeSuffix("/v1")
-        val apiUrl = url.toHttpUrl()
-        val v1 = if (apiUrl.pathSegments.lastOrNull()?.matches(Regex("v[0-9]+[a-z0-9]*")) == true) url else "$url/v1"
-        val tryModels = discoverModels || account.billingProbeType == BillingProbe.AUTO
-        val models = if (tryModels) get("$v1/models", apiKey)?.array("data") else null
         val candidates = if (account.billingProbeType == BillingProbe.AUTO) {
             listOf(BillingProbe.ONEAPI, BillingProbe.LITELLM, BillingProbe.DEEPSEEK, BillingProbe.NANOGPT, BillingProbe.SILICONFLOW)
         } else {
@@ -54,13 +63,86 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
                 BillingProbe.DEEPSEEK -> deepSeek(base, apiKey)
                 BillingProbe.NANOGPT -> nanoGpt(url.removeSuffix("/api/v1"), apiKey)
                 BillingProbe.SILICONFLOW -> siliconFlow("$base/v1", apiKey)
+                BillingProbe.CUSTOM -> custom(account, baseUrl, apiKey)
                 else -> null
             }
         } ?: QuotaProbeResult(BillingProbe.LOCAL)
-        return result.copy(
-            modelIds = models?.mapNotNull { (it as? JsonObject)?.string("id") }?.distinct().orEmpty(),
-            isModelListAvailable = models != null,
+        val discovered = discovery?.await()
+        result.copy(
+            modelIds = discovered?.modelIds.orEmpty(),
+            isModelListAvailable = discovered?.isModelListAvailable == true,
+            routeEvidence = discovered?.routeEvidence.orEmpty(),
         )
+    }
+
+    private suspend fun discover(account: Account, base: HttpUrl, key: String): QuotaProbeResult = coroutineScope {
+        val initialFamily = if (account.presetId == "anthropic" ||
+            account.upstreamRoutes.ifEmpty { account.enabledRoutes } == setOf(RelayRoute.MESSAGES)
+        ) {
+            RelayRoute.MESSAGES
+        } else {
+            RelayRoute.CHAT
+        }
+        val generic = async { modelList(base, initialFamily, key, "data") }
+        val gemini = async { modelList(base, RelayRoute.GEMINI, key, "models") }
+        val candidates = listOf(
+            RelayRoute.CHAT to "chat/completions",
+            RelayRoute.RESPONSES to "responses",
+            RelayRoute.MESSAGES to "messages",
+        ).map { (route, path) ->
+            async {
+                val url = providerApiRoot(base, route).addPathSegments(path).build()
+                val request = Request.Builder().url(url).method("OPTIONS", null).providerKey(route, key).build()
+                val advertised = execute(request) { response ->
+                    (response.isSuccessful || response.code == 405) &&
+                        response.headers.values("Allow").flatMap { it.split(',') }.any { it.trim() == "POST" }
+                }
+                route.takeIf { advertised == true }
+            }
+        }
+        val evidence = candidates.mapNotNull { it.await() }.associateWith { RouteEvidence.OPTIONS_ALLOW }.toMutableMap()
+        val models = generic.await() ?: if (initialFamily == RelayRoute.CHAT && RelayRoute.MESSAGES in evidence) {
+            modelList(base, RelayRoute.MESSAGES, key, "data")
+        } else {
+            null
+        }
+        val native = gemini.await()
+        val geminiIds = native.orEmpty().mapNotNull { model ->
+            val supportsGeneration = model.array("supportedGenerationMethods").orEmpty().any {
+                (it as? JsonPrimitive)?.content in setOf("generateContent", "streamGenerateContent")
+            }
+            if (!supportsGeneration) return@mapNotNull null
+            model.string("name")?.takeIf { it.startsWith("models/") }?.removePrefix("models/")
+                ?.takeIf { it.isNotBlank() && '/' !in it }
+        }
+        if (geminiIds.isNotEmpty()) evidence[RelayRoute.GEMINI] = RouteEvidence.GEMINI_MODEL_CAPABILITIES
+        QuotaProbeResult(
+            source = BillingProbe.LOCAL,
+            modelIds = (models.orEmpty().mapNotNull { it.string("id")?.takeIf(String::isNotBlank) } + geminiIds).distinct(),
+            isModelListAvailable = models != null || native != null,
+            routeEvidence = evidence,
+        )
+    }
+
+    private suspend fun modelList(base: HttpUrl, family: RelayRoute, key: String, field: String): List<JsonObject>? {
+        val url = providerApiRoot(base, family).addPathSegment("models").build()
+        val request = Request.Builder().url(url).providerKey(family, key).build()
+        return json(request)?.array(field)?.mapNotNull { it as? JsonObject }
+    }
+
+    private suspend fun custom(account: Account, base: HttpUrl, key: String): QuotaProbeResult? {
+        val config = requireNotNull(account.customBillingProbe)
+        config.validate()
+        val request = Request.Builder().url(base.newBuilder().encodedPath(config.path).build()).header("Authorization", "Bearer $key").build()
+        val body = json(request) ?: return null
+        val remaining = body.atPointer(config.remainingPointer).finiteNumber() ?: return null
+        val windows = config.limitPointer?.let { pointer ->
+            val limit = body.atPointer(pointer).finiteNumber() ?: return null
+            val reset = config.resetAtPointer?.let { body.atPointer(it).epochMilliseconds() }
+            listOf(window("自定义额度", limit, remaining, reset) ?: return null)
+        }.orEmpty()
+        val balances = config.currency?.let { listOf(MonetaryBalance(remaining, it)) }.orEmpty()
+        return QuotaProbeResult(BillingProbe.CUSTOM, windows = windows, balances = balances)
     }
 
     private suspend fun oneApi(root: String, key: String): QuotaProbeResult? {
@@ -101,7 +183,12 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
             val limit = entry.number("limit") ?: limits?.number(key) ?: return@mapNotNull null
             val remaining = entry.number("remaining") ?: return@mapNotNull null
             val window = window(label, limit, remaining, entry.resetAt("resetAt")) ?: return@mapNotNull null
-            window.copy(id = key, estimatedTokensRemaining = remaining.coerceAtLeast(0.0).toLong().takeUnless { key == "dailyImages" })
+            val isTokenWindow = key != "dailyImages"
+            window.copy(
+                id = key,
+                estimatedTokensRemaining = remaining.coerceAtLeast(0.0).toLong().takeIf { isTokenWindow },
+                tokenEstimateEnabled = isTokenWindow,
+            )
         }
         return windows.takeIf { it.isNotEmpty() }?.let { QuotaProbeResult(BillingProbe.NANOGPT, windows = it) }
     }
@@ -116,15 +203,19 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
         return QuotaProbeResult(BillingProbe.SILICONFLOW, balances = listOf(MonetaryBalance(total, currency)))
     }
 
-    private suspend fun get(url: String, key: String): JsonObject? = runInterruptible(Dispatchers.IO) {
+    private suspend fun get(url: String, key: String): JsonObject? =
+        json(Request.Builder().url(url).header("Authorization", "Bearer $key").build())
+
+    private suspend fun json(request: Request): JsonObject? = execute(request) { response ->
+        if (!response.isSuccessful) return@execute null
+        val source = response.body?.source() ?: return@execute null
+        if (source.request(MAX_PROBE_BYTES + 1L)) return@execute null
+        runCatching { appJson.parseToJsonElement(source.readUtf8()) as? JsonObject }.getOrNull()
+    }
+
+    private suspend fun <T> execute(request: Request, handle: (Response) -> T?): T? = runInterruptible(Dispatchers.IO) {
         try {
-            val request = Request.Builder().url(url).header("Authorization", "Bearer $key").build()
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val source = response.body?.source() ?: return@use null
-                if (source.request(MAX_PROBE_BYTES + 1L)) return@use null
-                runCatching { appJson.parseToJsonElement(source.readUtf8()) as? JsonObject }.getOrNull()
-            }
+            http.newCall(request).execute().use(handle)
         } catch (_: IOException) {
             null
         }
@@ -144,12 +235,30 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
 private fun JsonObject.obj(key: String) = get(key) as? JsonObject
 private fun JsonObject.array(key: String) = get(key) as? JsonArray
 private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
-private fun JsonObject.number(key: String) = (get(key) as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite)
+private fun JsonObject.number(key: String) = get(key).finiteNumber()
 
-private fun JsonObject.resetAt(key: String): Long? {
-    val number = number(key)
+private fun JsonElement?.finiteNumber() = (this as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite)
+
+private fun JsonObject.resetAt(key: String): Long? = get(key).epochMilliseconds()
+
+private fun JsonElement?.epochMilliseconds(): Long? {
+    val primitive = this as? JsonPrimitive ?: return null
+    val number = primitive.finiteNumber()
     if (number != null && number > 0) {
         return if (number < 100_000_000_000) (number * 1000).toLong() else number.toLong()
     }
-    return string(key)?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    return primitive.takeIf { it.isString }?.content?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+}
+
+private fun JsonElement.atPointer(path: String): JsonElement? {
+    var value: JsonElement = this
+    for (component in path.drop(1).split('/')) {
+        val key = component.replace("~1", "/").replace("~0", "~")
+        value = when (value) {
+            is JsonObject -> value[key]
+            is JsonArray -> key.toIntOrNull()?.takeIf { it.toString() == key }?.let(value::getOrNull)
+            else -> null
+        } ?: return null
+    }
+    return value
 }

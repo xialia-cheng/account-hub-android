@@ -1,6 +1,7 @@
 package com.accounthub.app.gateway
 
 import com.accounthub.app.data.repository.AccountRepository
+import com.accounthub.app.domain.adapter.providerKey
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.domain.model.RelayRoute
@@ -228,16 +229,8 @@ class RelayServer(
             Request.Builder()
                 .url(apiEndpoint(account.baseUrl, candidate.route, candidate.model, payload.streaming))
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
-                .apply {
-                    when (candidate.route) {
-                        RelayRoute.CHAT, RelayRoute.RESPONSES -> header("Authorization", "Bearer $secret")
-                        RelayRoute.MESSAGES -> {
-                            header("x-api-key", secret)
-                            header("anthropic-version", "2023-06-01")
-                        }
-                        RelayRoute.GEMINI -> header("x-goog-api-key", secret)
-                    }
-                }.build()
+                .providerKey(candidate.route, secret)
+                .build()
         } catch (_: IllegalArgumentException) {
             return Failure(502, "Invalid upstream configuration", true)
         }

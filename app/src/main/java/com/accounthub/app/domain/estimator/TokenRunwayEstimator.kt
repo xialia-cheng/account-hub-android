@@ -2,8 +2,8 @@ package com.accounthub.app.domain.estimator
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 data class ModelRate(val currency: String, val inputPerMillion: Double, val outputPerMillion: Double)
 
@@ -24,11 +24,15 @@ object TokenRunwayEstimator {
 
     // models.dev quotes prices per million tokens in USD, under provider.models[model].cost.
     fun parseModelsDevRate(catalogJson: String, provider: String, model: String): ModelRate? {
-        val root = Json.parseToJsonElement(catalogJson) as? JsonObject ?: return null
+        val root = runCatching { Json.parseToJsonElement(catalogJson) as? JsonObject }.getOrNull() ?: return null
+        return modelsDevRate(root, provider, model)
+    }
+
+    internal fun modelsDevRate(root: JsonObject, provider: String, model: String): ModelRate? {
         val models = (root[provider] as? JsonObject)?.get("models") as? JsonObject ?: return null
         val cost = (models[model] as? JsonObject)?.get("cost") as? JsonObject ?: return null
-        val input = cost["input"]?.jsonPrimitive?.doubleOrNull ?: return null
-        val output = cost["output"]?.jsonPrimitive?.doubleOrNull ?: return null
+        val input = (cost["input"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it >= 0 } ?: return null
+        val output = (cost["output"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it >= 0 } ?: return null
         return ModelRate("USD", input, output)
     }
 

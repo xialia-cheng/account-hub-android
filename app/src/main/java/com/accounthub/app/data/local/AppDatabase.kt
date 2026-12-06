@@ -1,5 +1,6 @@
 package com.accounthub.app.data.local
 
+import androidx.room.AutoMigration
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -36,6 +37,7 @@ internal data class AccountEntity(
     val requestType: String,
     val quotasJson: String,
     val upstreamRoutesJson: String,
+    val customBillingProbeJson: String?,
 ) {
     override fun toString(): String = "AccountEntity(id=$id)"
 }
@@ -96,7 +98,12 @@ internal interface RequestLogDao {
     suspend fun prune(before: Long)
 }
 
-@Database(entities = [AccountEntity::class, RequestLogEntity::class], version = 1, exportSchema = true)
+@Database(
+    entities = [AccountEntity::class, RequestLogEntity::class],
+    version = 2,
+    exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
+)
 internal abstract class AppDatabase : RoomDatabase() {
     abstract fun accounts(): AccountDao
     abstract fun logs(): RequestLogDao

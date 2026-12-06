@@ -61,6 +61,9 @@ enum class BillingProbe {
 
     @SerialName("local")
     LOCAL,
+
+    @SerialName("custom")
+    CUSTOM,
 }
 
 @Serializable
@@ -98,6 +101,7 @@ data class Account(
     val requestType: String = "standard",
     val quotas: List<QuotaWindow> = emptyList(),
     val upstreamRoutes: Set<RelayRoute> = emptySet(),
+    val customBillingProbe: CustomBillingProbe? = null,
 )
 
 @Serializable
@@ -130,6 +134,8 @@ data class QuotaWindow(
     val tokensPerPercent: Double? = null,
     val id: String = label,
     val modelId: String? = null,
+    val lastObservedAtEpochMs: Long? = null,
+    val tokenEstimateEnabled: Boolean = true,
 )
 
 data class RelayLog(

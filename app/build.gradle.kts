@@ -25,6 +25,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    sourceSets.getByName("androidTest").assets.srcDir("schemas")
+
     packaging.resources.excludes += setOf("META-INF/NOTICE.md", "META-INF/LICENSE.md", "META-INF/INDEX.LIST")
 }
 
@@ -56,4 +58,5 @@ dependencies {
     testImplementation(libs.mockwebserver)
     androidTestImplementation(libs.androidx.test)
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.room.testing)
 }

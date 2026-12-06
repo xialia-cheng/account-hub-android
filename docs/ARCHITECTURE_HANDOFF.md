@@ -19,7 +19,8 @@
 | 界面 | 接口和行为 |
 | --- | --- |
 | 账号池 | `accounts` 为筛选后列表。调用 `setCategory`、`setProvider`、`setSearch` 和 `setGrouping`。多账号平台快捷筛选取 `availableProviders`。 |
-| 测活 | 调用 `probe(id)` 查额。传 `discoverModels = true` 同时发现可枚举的模型 ID。读 `probingAccountId`、`quotaResults` 和 `message`。 |
+| 测活 | 调用 `probe(id)` 查额。自动类型默认附带模型与协议探测，其他类型可传 `discoverModels = true`。读 `probingAccountId`、`quotaResults` 和 `message`。用 `quotaResults[id].routeEvidence` 展示探测结果，用户确认后再保存 `upstreamRoutes`。 |
+| 自定义查额与余额 | 保存 `BillingProbe.CUSTOM` 及 `customBillingProbe` 后调用同一探针。余额估算通过 `estimateBalanceTokens(id, provider, model, outputShare)` 按需读取公开费率。 |
 | 邮件 | 调用 `inbox(id, cursor)` 增量加载邮件标题。UIDVALIDITY 变化时自动重取有界最近列表。由收件箱在进入前台或手工刷新时调用。独立的 `MailAdapter` 提供容量与发送接口。 |
 | OAuth | 用 Activity Result API 启动 `authorizationIntent(id, config)` 返回的 Intent。成功时向 `finishAuthorization(id, intent)` 交还结果，取消时调用 `cancelAuthorization(id)`。自带客户端配置的 OAuth 发行方需允许 `com.accounthub.app:/oauth2redirect`。 |
 | 反代 | 调用 `setRelay(active, port)`，读取 `runningRelayPort`。用户发起复制令牌时才调用 `relayToken()`。 |
