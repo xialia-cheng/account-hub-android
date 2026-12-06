@@ -50,5 +50,41 @@ jobs:
             gh release create v0.1.0 account-hub-v0.1.0-release.apk \
               --target main \
               --title "账号中枢 v0.1.0" \
-              --notes "Android 原生 M3/M3e 测试安装包（R8 瘦身 4.3 MB，内置全部 74 项平台官方图标）。"
+              --notes "Android 原生 M3/M3e 测试安装包（R8 瘦身、永久固定签名，内置全部 74 项平台官方图标）。"
           fi
+
+  emulator-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM for Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run connectedDebugAndroidTest & capture UI screenshot
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest :app:installDebug
+            adb shell am start -W -n com.accounthub.app/.ui.MainActivity
+            sleep 4
+            mkdir -p emulator-screenshots
+            adb exec-out screencap -p > emulator-screenshots/accounts-home.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-screenshots
+          path: emulator-screenshots/
+          if-no-files-found: ignore
