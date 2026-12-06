@@ -10,14 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,7 +33,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.ui.components.HubDestination
+import com.accounthub.app.ui.components.HubMotion
 import com.accounthub.app.ui.components.HubTopBar
+import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.screens.AccountEditorSheet
 import com.accounthub.app.ui.screens.AccountsScreen
 import com.accounthub.app.ui.screens.BalanceEstimateDialog
@@ -51,7 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AccountHubApp(hub: AccountHubViewModel) {
     val state by hub.state.collectAsStateWithLifecycle()
@@ -60,6 +57,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberHubHaptics()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var destination by remember { mutableStateOf(HubDestination.ACCOUNTS) }
@@ -103,6 +101,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                         } ?: error("无法写入目标文件")
                     }
                 }
+                if (outcome.isSuccess) haptics.confirm()
                 val msg = if (outcome.isSuccess) "已保存 ${exportItem.first}" else "保存失败：${outcome.exceptionOrNull()?.message}"
                 snackbarHostState.showSnackbar(msg)
             }
@@ -116,12 +115,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     }
 
     BackHandler(enabled = destination != HubDestination.ACCOUNTS) {
+        haptics.click()
         destination = HubDestination.ACCOUNTS
     }
 
     fun copyToClipboard(label: String, text: String) {
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         manager?.setPrimaryClip(ClipData.newPlainText(label, text))
+        haptics.confirm()
         scope.launch { snackbarHostState.showSnackbar("已复制 $label") }
     }
 
@@ -161,6 +162,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 if (destination == HubDestination.ACCOUNTS) {
                     ExtendedFloatingActionButton(
                         onClick = {
+                            haptics.click()
                             editingAccount = null
                             showEditor = true
                         },
@@ -170,15 +172,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 }
             },
         ) { innerPadding ->
-            val motionScheme = MaterialTheme.motionScheme
             AnimatedContent(
                 targetState = destination,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
                 transitionSpec = {
-                    fadeIn(motionScheme.defaultEffectsSpec()) togetherWith
-                        fadeOut(motionScheme.fastEffectsSpec())
+                    val isForward = targetState.ordinal >= initialState.ordinal
+                    HubMotion.hubPageTransition(isForward)
                 },
                 label = "hubDestination",
             ) { page ->

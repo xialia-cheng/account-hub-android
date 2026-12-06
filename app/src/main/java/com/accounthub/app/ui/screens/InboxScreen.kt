@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,7 +30,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -61,9 +60,13 @@ import com.accounthub.app.domain.adapter.OAuthConfiguration
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.Category
+import com.accounthub.app.ui.components.ExpressiveChip
+import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.formatKiB
 import com.accounthub.app.ui.components.formatTimestamp
+import com.accounthub.app.ui.components.horizontalFadingEdge
+import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
 import kotlinx.coroutines.launch
@@ -214,25 +217,26 @@ fun InboxScreen(
         verticalArrangement = Arrangement.spacedBy(density.cardSpacing),
     ) {
         item(key = "email_account_selector") {
+            val selectorScroll = rememberScrollState()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalFadingEdge(selectorScroll)
+                    .horizontalScroll(selectorScroll),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 emailAccounts.forEach { account ->
-                    FilterChip(
+                    ExpressiveChip(
                         selected = account.id == selectedAccountId,
                         onClick = { selectedAccountId = account.id },
-                        label = { Text(account.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = {
+                        label = account.title,
+                        leadingContent = {
                             ProviderIconBadge(
                                 presetId = account.presetId,
                                 category = account.category,
                                 size = 20.dp,
                             )
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                 }
             }
@@ -240,151 +244,149 @@ fun InboxScreen(
 
         if (selectedAccount != null) {
             item(key = "mailbox_actions") {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize(),
+                        .animateContentSize()
+                        .hubContainer(shape = HubShapes.standaloneCard)
+                        .padding(density.cardPadding),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(density.cardPadding),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    val hasMailProtocol = selectedPreset?.mail != null
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        val hasMailProtocol = selectedPreset?.mail != null
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = selectedPreset?.name ?: selectedAccount.presetId,
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    text = selectedAccount.title,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (selectedAccount.authType == AuthType.OAUTH2) {
-                                FilledTonalButton(
-                                    onClick = { showOAuthDialog = true },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("OAuth 授权")
-                                }
-                            }
-                        }
-
-                        if (!hasMailProtocol) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "该邮箱采用网页独立登录 + TOTP 辅助，不支持 IMAP 收件。",
+                                text = selectedPreset?.name ?: selectedAccount.presetId,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = selectedAccount.title,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            val consoleUrl = selectedPreset?.consoleUrl.orEmpty()
-                            if (consoleUrl.startsWith("https://")) {
-                                FilledTonalButton(
-                                    onClick = { onOpenConsole(consoleUrl) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("打开网页邮箱")
-                                }
+                        }
+                        if (selectedAccount.authType == AuthType.OAUTH2) {
+                            FilledTonalButton(
+                                onClick = { showOAuthDialog = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("OAuth 授权")
                             }
+                        }
+                    }
+
+                    if (!hasMailProtocol) {
+                        Text(
+                            text = "该邮箱采用网页独立登录 + TOTP 辅助，不支持 IMAP 收件。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val consoleUrl = selectedPreset?.consoleUrl.orEmpty()
+                        if (consoleUrl.startsWith("https://")) {
+                            FilledTonalButton(
+                                onClick = { onOpenConsole(consoleUrl) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("打开网页邮箱")
+                            }
+                        }
+                    } else {
+                        val actionScroll = rememberScrollState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalFadingEdge(actionScroll)
+                                .horizontalScroll(actionScroll),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AssistChip(
+                                onClick = { refreshSelected(fullReload = false) },
+                                enabled = !isLoading,
+                                label = { Text("增量刷新") },
+                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                            AssistChip(
+                                onClick = { refreshSelected(fullReload = true) },
+                                enabled = !isLoading,
+                                label = { Text("全量重同步") },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                            AssistChip(
+                                onClick = { checkCapacity() },
+                                enabled = !isLoading,
+                                label = { Text("查容量") },
+                                leadingIcon = { Icon(Icons.Rounded.Storage, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                            AssistChip(
+                                onClick = { showComposeDialog = true },
+                                label = { Text("写邮件") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
+                        currentMailbox.cursor?.let { cursor ->
+                            Text(
+                                text = "已同步 ${currentMailbox.items.size} 封 · UIDVALIDITY ${cursor.uidValidity} · 游标 UID ${cursor.uid}",
+                                style = MaterialTheme.typography.labelSmall.tabularNumbers,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (isLoading) {
+                        LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    currentMailbox.capacities.forEach { cap ->
+                        val ratio = if (cap.limitKiB > 0) {
+                            (cap.usedKiB.toFloat() / cap.limitKiB.toFloat()).coerceIn(0f, 1f)
                         } else {
+                            0f
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("邮箱存储容量", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    text = "${formatKiB(cap.usedKiB)} / ${formatKiB(cap.limitKiB)}",
+                                    style = MaterialTheme.typography.labelMedium.tabularNumbers,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { ratio },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AssistChip(
-                                    onClick = { refreshSelected(fullReload = false) },
-                                    enabled = !isLoading,
-                                    label = { Text("增量刷新") },
-                                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                                AssistChip(
-                                    onClick = { refreshSelected(fullReload = true) },
-                                    enabled = !isLoading,
-                                    label = { Text("全量重同步") },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                                AssistChip(
-                                    onClick = { checkCapacity() },
-                                    enabled = !isLoading,
-                                    label = { Text("查容量") },
-                                    leadingIcon = { Icon(Icons.Rounded.Storage, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                                AssistChip(
-                                    onClick = { showComposeDialog = true },
-                                    label = { Text("写邮件") },
-                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                            }
-                            currentMailbox.cursor?.let { cursor ->
-                                Text(
-                                    text = "已同步 ${currentMailbox.items.size} 封 · UIDVALIDITY ${cursor.uidValidity} · 游标 UID ${cursor.uid}",
-                                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp)),
+                            )
                         }
+                    }
 
-                        if (isLoading) {
-                            LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-
-                        currentMailbox.capacities.forEach { cap ->
-                            val ratio = if (cap.limitKiB > 0) {
-                                (cap.usedKiB.toFloat() / cap.limitKiB.toFloat()).coerceIn(0f, 1f)
-                            } else {
-                                0f
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text("邮箱存储容量", style = MaterialTheme.typography.labelMedium)
-                                    Text(
-                                        text = "${formatKiB(cap.usedKiB)} / ${formatKiB(cap.limitKiB)}",
-                                        style = MaterialTheme.typography.labelMedium.tabularNumbers,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                LinearProgressIndicator(
-                                    progress = { ratio },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(99.dp)),
-                                )
-                            }
-                        }
-
-                        currentMailbox.error?.let { err ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = err,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
+                    currentMailbox.error?.let { err ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
                         }
                     }
                 }
@@ -394,65 +396,61 @@ fun InboxScreen(
         if (selectedPreset?.mail != null) {
             if (currentMailbox.items.isEmpty() && !isLoading) {
                 item(key = "empty_mail_list") {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth(),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hubContainer(shape = HubShapes.byIndex(index = 0, size = 1))
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("收件箱暂无邮件", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "点击上方「增量刷新」从服务器同步最新邮件标题。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text("收件箱暂无邮件", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "点击上方「增量刷新」从服务器同步最新邮件标题。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             } else {
-                items(
+                itemsIndexed(
                     items = currentMailbox.items,
-                    key = { "${selectedAccountId}_${it.uid}" },
-                ) { header ->
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth(),
+                    key = { _, item -> "${selectedAccountId}_${item.uid}" },
+                ) { index, header ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hubContainer(
+                                shape = HubShapes.byIndex(index = index, size = currentMailbox.items.size),
+                            )
+                            .padding(density.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(density.cardPadding),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = header.sender.ifBlank { "未知发件人" },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = formatTimestamp(header.receivedAtEpochMs),
-                                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
                             Text(
-                                text = header.subject.ifBlank { "（无主题）" },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                text = header.sender.ifBlank { "未知发件人" },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formatTimestamp(header.receivedAtEpochMs),
+                                style = MaterialTheme.typography.labelSmall.tabularNumbers,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        Text(
+                            text = header.subject.ifBlank { "（无主题）" },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
             }

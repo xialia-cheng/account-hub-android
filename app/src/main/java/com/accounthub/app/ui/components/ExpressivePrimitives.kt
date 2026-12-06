@@ -1,0 +1,371 @@
+package com.accounthub.app.ui.components
+
+import android.content.Context
+import android.graphics.RuntimeShader
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+object HubMotion {
+    val FancyTransitionEasing = CubicBezierEasing(0.48f, 0.19f, 0.05f, 1.03f)
+
+    fun <T> springySpec() = spring<T>(
+        dampingRatio = 0.68f,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+
+    fun <T> lessSpringySpec() = spring<T>(
+        dampingRatio = 0.82f,
+        stiffness = Spring.StiffnessMedium,
+    )
+
+    fun hubPageTransition(isForward: Boolean): ContentTransform = if (isForward) {
+        slideInHorizontally(
+            animationSpec = tween(durationMillis = 380, easing = FancyTransitionEasing),
+            initialOffsetX = { fullWidth -> fullWidth / 4 },
+        ) + fadeIn(tween(durationMillis = 220, delayMillis = 50)) togetherWith
+            slideOutHorizontally(
+                animationSpec = tween(durationMillis = 320, easing = FancyTransitionEasing),
+                targetOffsetX = { fullWidth -> -fullWidth / 5 },
+            ) + fadeOut(tween(durationMillis = 180))
+    } else {
+        slideInHorizontally(
+            animationSpec = tween(durationMillis = 380, easing = FancyTransitionEasing),
+            initialOffsetX = { fullWidth -> -fullWidth / 4 },
+        ) + fadeIn(tween(durationMillis = 220, delayMillis = 50)) togetherWith
+            slideOutHorizontally(
+                animationSpec = tween(durationMillis = 320, easing = FancyTransitionEasing),
+                targetOffsetX = { fullWidth -> fullWidth / 5 },
+            ) + fadeOut(tween(durationMillis = 180))
+    }
+}
+
+object HubShapes {
+    val standaloneCard: Shape = RoundedCornerShape(22.dp)
+
+    @Composable
+    fun byIndex(
+        index: Int,
+        size: Int,
+        outerCorner: Dp = 20.dp,
+        innerCorner: Dp = 4.dp,
+    ): Shape {
+        val isSingle = size <= 1 || index < 0
+        val isFirst = isSingle || index == 0
+        val isLast = isSingle || index == size - 1
+        val topCorner by animateDpAsState(
+            targetValue = if (isFirst) outerCorner else innerCorner,
+            animationSpec = HubMotion.lessSpringySpec(),
+            label = "segmentTopCorner",
+        )
+        val bottomCorner by animateDpAsState(
+            targetValue = if (isLast) outerCorner else innerCorner,
+            animationSpec = HubMotion.lessSpringySpec(),
+            label = "segmentBottomCorner",
+        )
+        return RoundedCornerShape(
+            topStart = topCorner,
+            topEnd = topCorner,
+            bottomStart = bottomCorner,
+            bottomEnd = bottomCorner,
+        )
+    }
+}
+
+@Composable
+fun rememberInteractionShape(
+    interactionSource: InteractionSource,
+    idleCorner: Dp = 14.dp,
+    pressedCorner: Dp = 8.dp,
+): Shape {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val radius by animateDpAsState(
+        targetValue = if (pressed) pressedCorner else idleCorner,
+        animationSpec = HubMotion.lessSpringySpec(),
+        label = "interactionCorner",
+    )
+    return RoundedCornerShape(radius)
+}
+
+@Composable
+fun Modifier.hubContainer(
+    shape: Shape = HubShapes.standaloneCard,
+    color: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    borderAlpha: Float = 0.28f,
+    borderWidth: Dp = 0.75.dp,
+): Modifier {
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = borderAlpha)
+    return this
+        .clip(shape)
+        .background(color, shape)
+        .border(borderWidth, borderColor, shape)
+}
+
+fun Modifier.horizontalFadingEdge(
+    scrollState: ScrollState,
+    edgeWidth: Dp = 20.dp,
+): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val widthPx = edgeWidth.toPx().coerceAtMost(size.width / 3f)
+        if (widthPx <= 0f) return@drawWithContent
+        if (scrollState.canScrollBackward) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, Color.Black),
+                    startX = 0f,
+                    endX = widthPx,
+                ),
+                topLeft = Offset.Zero,
+                size = Size(widthPx, size.height),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+        if (scrollState.canScrollForward) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Black, Color.Transparent),
+                    startX = size.width - widthPx,
+                    endX = size.width,
+                ),
+                topLeft = Offset(size.width - widthPx, 0f),
+                size = Size(widthPx, size.height),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
+
+@Immutable
+class HubHaptics(private val view: View) {
+    private fun perform(constant: Int) {
+        val manager = view.context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        if (manager?.isTouchExplorationEnabled == true) return
+        runCatching {
+            view.performHapticFeedback(constant)
+        }
+    }
+
+    fun click() = perform(HapticFeedbackConstants.CONTEXT_CLICK)
+
+    fun confirm() {
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.CONTEXT_CLICK
+        }
+        perform(constant)
+    }
+
+    fun heavy() = perform(HapticFeedbackConstants.LONG_PRESS)
+}
+
+@Composable
+fun rememberHubHaptics(): HubHaptics {
+    val view = LocalView.current
+    return remember(view) { HubHaptics(view) }
+}
+
+@Composable
+fun ExpressiveChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    leadingContent: (@Composable () -> Unit)? = null,
+) {
+    val haptics = rememberHubHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = rememberInteractionShape(
+        interactionSource = interactionSource,
+        idleCorner = if (selected) 16.dp else 13.dp,
+        pressedCorner = 8.dp,
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = HubMotion.lessSpringySpec(),
+        label = "chipContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = HubMotion.lessSpringySpec(),
+        label = "chipContent",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+        },
+        animationSpec = HubMotion.lessSpringySpec(),
+        label = "chipBorder",
+    )
+
+    CompositionLocalProvider(LocalContentColor provides contentColor) {
+        Row(
+            modifier = modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(shape)
+                .background(containerColor, shape)
+                .border(0.75.dp, borderColor, shape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        haptics.click()
+                        onClick()
+                    },
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            leadingContent?.invoke()
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ExpressiveLoadingBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 36.dp,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .size(size)
+            .hubContainer(
+                shape = shape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                borderAlpha = 0.32f,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        LoadingIndicator(
+            modifier = Modifier.size(size * 0.72f),
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+private const val ENERGY_SHEEN_AGSL = """
+uniform float2 uSize;
+uniform float uTime;
+uniform half4 uColorA;
+uniform half4 uColorB;
+
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / max(uSize, float2(1.0));
+    float wave = 0.5 + 0.5 * sin(uv.x * 3.1 + uTime * 1.4 + cos(uv.y * 2.4 - uTime * 0.9));
+    half4 tint = mix(uColorA, uColorB, half(wave));
+    return half4(tint.rgb, tint.a * 0.14);
+}
+"""
+
+fun Modifier.agslEnergySheen(
+    active: Boolean,
+    primary: Color,
+    tertiary: Color,
+): Modifier = composed {
+    if (!active || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@composed this
+    val shader = remember { RuntimeShader(ENERGY_SHEEN_AGSL) }
+    val transition = rememberInfiniteTransition(label = "energySheen")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.2831855f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 7000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "energyPhase",
+    )
+    drawBehind {
+        shader.setFloatUniform("uSize", size.width, size.height)
+        shader.setFloatUniform("uTime", phase)
+        shader.setFloatUniform("uColorA", primary.red, primary.green, primary.blue, primary.alpha)
+        shader.setFloatUniform("uColorB", tertiary.red, tertiary.green, tertiary.blue, tertiary.alpha)
+        drawRect(brush = ShaderBrush(shader))
+    }
+}

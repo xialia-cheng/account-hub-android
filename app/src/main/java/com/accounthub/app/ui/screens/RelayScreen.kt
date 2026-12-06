@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -59,9 +59,15 @@ import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.ui.AccountHubUiState
 import com.accounthub.app.ui.RelaySelfTestResult
+import com.accounthub.app.ui.components.ExpressiveChip
+import com.accounthub.app.ui.components.HubShapes
+import com.accounthub.app.ui.components.agslEnergySheen
 import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.formatLogTime
+import com.accounthub.app.ui.components.horizontalFadingEdge
+import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.components.pathHint
+import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
 import kotlinx.coroutines.launch
@@ -80,6 +86,7 @@ fun RelayScreen(
     val density = LocalHubDensity.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberHubHaptics()
     val runningPort = state.runningRelayPort
     val isRunning = runningPort != null
     var portText by remember(runningPort) { mutableStateOf((runningPort ?: 18765).toString()) }
@@ -92,6 +99,7 @@ fun RelayScreen(
     ) { _ -> }
 
     fun toggleWithPermission(active: Boolean, port: Int) {
+        haptics.click()
         if (active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -131,90 +139,168 @@ fun RelayScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(density.cardSpacing),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         item(key = "relay_control_card") {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hubContainer(shape = HubShapes.byIndex(index = 0, size = 2))
+                    .agslEnergySheen(
+                        active = isRunning,
+                        primary = MaterialTheme.colorScheme.primary,
+                        tertiary = MaterialTheme.colorScheme.tertiary,
+                    )
+                    .padding(density.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(density.cardPadding),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text("Pocket Relay 本地网关", style = MaterialTheme.typography.titleMedium)
-                                Surface(
-                                    color = if (isRunning) {
-                                        MaterialTheme.colorScheme.tertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHighest
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Text(
-                                        text = if (isRunning) "运行中 :$runningPort · 前台保活" else "已停止",
-                                        style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                                        color = if (isRunning) {
-                                            MaterialTheme.colorScheme.onTertiaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "仅监听 127.0.0.1，启动后自动开启前台通知保活，防止切换至外部客户端时进程冻结（已接入 ${relayAccounts.size} 个账号）。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = isRunning,
-                            onCheckedChange = { active ->
-                                val port = portText.toIntOrNull() ?: 18765
-                                toggleWithPermission(active, port)
-                            },
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = portText,
-                            onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                            label = { Text("本地端口 (1024-65535)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                val port = portText.toIntOrNull() ?: 18765
-                                toggleWithPermission(true, port)
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp),
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(if (isRunning) "应用端口" else "启动")
+                            Text("Pocket Relay 本地网关", style = MaterialTheme.typography.titleMedium)
+                            Surface(
+                                color = if (isRunning) {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(
+                                    text = if (isRunning) "运行中 :$runningPort · 前台保活" else "已停止",
+                                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
+                                    color = if (isRunning) {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                         }
+                        Text(
+                            text = "仅监听 127.0.0.1，启动后自动开启前台通知保活，防止切换至外部客户端时进程冻结（已接入 ${relayAccounts.size} 个账号）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                    Switch(
+                        checked = isRunning,
+                        onCheckedChange = { active ->
+                            val port = portText.toIntOrNull() ?: 18765
+                            toggleWithPermission(active, port)
+                        },
+                    )
+                }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = portText,
+                        onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                        label = { Text("本地端口 (1024-65535)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            val port = portText.toIntOrNull() ?: 18765
+                            toggleWithPermission(true, port)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(if (isRunning) "应用端口" else "启动")
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hubContainer(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            borderAlpha = 0.2f,
+                        )
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "本地入口：http://127.0.0.1:$effectivePort",
+                        style = MaterialTheme.typography.labelLarge.tabularNumbers,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "健康检查 GET /health · 模型列表 GET /v1/models",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "路由：/v1/chat/completions · /v1/responses · /v1/messages · /v1beta",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val token = onReadRelayToken()
+                                onCopyText("POCKET_RELAY_TOKEN", token)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("复制令牌")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.click()
+                            scope.launch {
+                                testingHealth = true
+                                val result = onCheckHealth(effectivePort)
+                                selfTestResult = result
+                                if (result.healthOk && result.modelsOk) haptics.confirm()
+                                testingHealth = false
+                            }
+                        },
+                        enabled = !testingHealth,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (testingHealth) "自检中…" else "本地自检")
+                    }
+                }
+
+                selfTestResult?.let { result ->
+                    val allOk = result.healthOk && result.modelsOk
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        color = if (allOk) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -223,104 +309,32 @@ fun RelayScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "本地入口：http://127.0.0.1:$effectivePort",
-                                style = MaterialTheme.typography.labelLarge.tabularNumbers,
-                                color = MaterialTheme.colorScheme.primary,
+                                text = if (allOk) "自检通过" else "自检异常",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (allOk) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
                             )
                             Text(
-                                text = "健康检查 GET /health · 模型列表 GET /v1/models",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "/health: HTTP ${result.healthCode} · /v1/models: HTTP ${result.modelsCode}",
+                                style = MaterialTheme.typography.labelSmall.tabularNumbers,
+                                color = if (allOk) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
                             )
                             Text(
-                                text = "路由：/v1/chat/completions · /v1/responses · /v1/messages · /v1beta",
+                                text = result.detail,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (allOk) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
                             )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    val token = onReadRelayToken()
-                                    onCopyText("POCKET_RELAY_TOKEN", token)
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("复制令牌")
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                scope.launch {
-                                    testingHealth = true
-                                    selfTestResult = onCheckHealth(effectivePort)
-                                    testingHealth = false
-                                }
-                            },
-                            enabled = !testingHealth,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (testingHealth) "自检中…" else "本地自检")
-                        }
-                    }
-
-                    selfTestResult?.let { result ->
-                        val allOk = result.healthOk && result.modelsOk
-                        Surface(
-                            color = if (allOk) {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.errorContainer
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = if (allOk) "自检通过" else "自检异常",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (allOk) {
-                                        MaterialTheme.colorScheme.onTertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    },
-                                )
-                                Text(
-                                    text = "/health: HTTP ${result.healthCode} · /v1/models: HTTP ${result.modelsCode}",
-                                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                                    color = if (allOk) {
-                                        MaterialTheme.colorScheme.onTertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    },
-                                )
-                                Text(
-                                    text = result.detail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (allOk) {
-                                        MaterialTheme.colorScheme.onTertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    },
-                                )
-                            }
                         }
                     }
                 }
@@ -328,76 +342,77 @@ fun RelayScreen(
         }
 
         item(key = "config_exporter_card") {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
+            val targetScroll = rememberScrollState()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hubContainer(shape = HubShapes.byIndex(index = 1, size = 2))
+                    .padding(density.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(density.cardPadding),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                Text("外部客户端配置导出", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "导出模板仅引用环境变量 POCKET_RELAY_TOKEN，不包含明文令牌。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalFadingEdge(targetScroll)
+                        .horizontalScroll(targetScroll),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("外部客户端配置导出", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "导出模板仅引用环境变量 POCKET_RELAY_TOKEN，不包含明文令牌。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ExportTarget.entries.forEach { target ->
-                            FilterChip(
-                                selected = selectedTarget == target,
-                                onClick = { selectedTarget = target },
-                                label = { Text(target.displayLabel()) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        text = selectedTarget.pathHint(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = exported.text.trimEnd(),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.padding(12.dp),
+                    ExportTarget.entries.forEach { target ->
+                        ExpressiveChip(
+                            selected = selectedTarget == target,
+                            onClick = { selectedTarget = target },
+                            label = target.displayLabel(),
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                }
+                Text(
+                    text = selectedTarget.pathHint(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = exported.text.trimEnd(),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { onCopyText(exported.filename, exported.text) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                     ) {
-                        FilledTonalButton(
-                            onClick = { onCopyText(exported.filename, exported.text) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("复制内容")
-                        }
-                        OutlinedButton(
-                            onClick = { onSaveConfigFile(exported.filename, exported.text) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("保存文件")
-                        }
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("复制内容")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.click()
+                            onSaveConfigFile(exported.filename, exported.text)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("保存文件")
                     }
                 }
             }
@@ -407,7 +422,7 @@ fun RelayScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .padding(top = 12.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -428,93 +443,90 @@ fun RelayScreen(
 
         if (logs.isEmpty()) {
             item(key = "relay_logs_empty") {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "暂无反代请求记录。启动网关并发起本地请求后，此处会分别记录请求别名与实际计量模型。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
+                Text(
+                    text = "暂无反代请求记录。启动网关并发起本地请求后，此处会分别记录请求别名与实际计量模型。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hubContainer(shape = HubShapes.byIndex(index = 0, size = 1))
+                        .padding(16.dp),
+                )
             }
         } else {
-            items(
+            itemsIndexed(
                 items = logs,
-                key = { it.traceId },
-            ) { log ->
-                RelayLogCard(log = log)
+                key = { _, item -> item.traceId },
+            ) { index, log ->
+                RelayLogCard(
+                    log = log,
+                    shape = HubShapes.byIndex(index = index, size = logs.size),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun RelayLogCard(log: RelayLog) {
+private fun RelayLogCard(log: RelayLog, shape: Shape) {
     val isOk = log.statusCode in 200..299
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .hubContainer(shape = shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    color = if (isOk) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    },
+                    shape = RoundedCornerShape(6.dp),
                 ) {
-                    Surface(
-                        color = if (isOk) {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.errorContainer
-                        },
-                        shape = RoundedCornerShape(6.dp),
-                    ) {
-                        Text(
-                            text = "${log.statusCode}",
-                            style = MaterialTheme.typography.labelSmall.tabularNumbers.copy(fontWeight = FontWeight.Bold),
-                            color = if (isOk) {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onErrorContainer
-                            },
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
                     Text(
-                        text = log.route,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        text = "${log.statusCode}",
+                        style = MaterialTheme.typography.labelSmall.tabularNumbers.copy(fontWeight = FontWeight.Bold),
+                        color = if (isOk) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
                 Text(
-                    text = "${formatLogTime(log.timestamp)} · ${log.latencyMs}ms",
-                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = log.route,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             Text(
-                text = "请求别名：${log.requestedAlias.ifBlank { "-" }}  →  实际计量：${log.resolvedModel.ifBlank { "-" }}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "用量：输入 ${log.promptTokens} tok · 输出 ${log.completionTokens} tok",
+                text = "${formatLogTime(log.timestamp)} · ${log.latencyMs}ms",
                 style = MaterialTheme.typography.labelSmall.tabularNumbers,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        Text(
+            text = "请求别名：${log.requestedAlias.ifBlank { "-" }}  →  实际计量：${log.resolvedModel.ifBlank { "-" }}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "用量：输入 ${log.promptTokens} tok · 输出 ${log.completionTokens} tok",
+            style = MaterialTheme.typography.labelSmall.tabularNumbers,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

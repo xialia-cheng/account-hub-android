@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +35,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -73,7 +73,14 @@ fun HubTopBar(
     isBusy: Boolean,
     relayRunningPort: Int?,
 ) {
+    val haptics = rememberHubHaptics()
     var menuExpanded by remember { mutableStateOf(false) }
+    val titleInteraction = remember { MutableInteractionSource() }
+    val titleShape = rememberInteractionShape(
+        interactionSource = titleInteraction,
+        idleCorner = 16.dp,
+        pressedCorner = 10.dp,
+    )
     val chevronRotation by animateFloatAsState(
         targetValue = if (menuExpanded) 180f else 0f,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
@@ -88,7 +95,12 @@ fun HubTopBar(
             ),
             navigationIcon = {
                 if (current != HubDestination.ACCOUNTS) {
-                    IconButton(onClick = onNavigateHome) {
+                    IconButton(
+                        onClick = {
+                            haptics.click()
+                            onNavigateHome()
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "返回账号池",
@@ -101,8 +113,14 @@ fun HubTopBar(
                     Row(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { menuExpanded = true }
+                            .clip(titleShape)
+                            .clickable(
+                                interactionSource = titleInteraction,
+                                indication = null,
+                            ) {
+                                haptics.click()
+                                menuExpanded = true
+                            }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -179,6 +197,7 @@ fun HubTopBar(
                                     )
                                 },
                                 onClick = {
+                                    haptics.click()
                                     menuExpanded = false
                                     onSelectDestination(destination)
                                 },
@@ -189,11 +208,16 @@ fun HubTopBar(
             },
             actions = {
                 if (isBusy) {
-                    LoadingIndicator(modifier = Modifier.size(32.dp))
+                    ExpressiveLoadingBadge(size = 34.dp)
                     Spacer(Modifier.width(4.dp))
                 }
                 if (current == HubDestination.ACCOUNTS) {
-                    IconButton(onClick = onToggleSearch) {
+                    IconButton(
+                        onClick = {
+                            haptics.click()
+                            onToggleSearch()
+                        },
+                    ) {
                         Icon(
                             imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = if (searchExpanded) "关闭搜索" else "搜索账号",
