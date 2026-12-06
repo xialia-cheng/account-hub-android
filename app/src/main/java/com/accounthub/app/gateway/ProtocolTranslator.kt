@@ -13,11 +13,11 @@ import kotlinx.serialization.json.put
 internal class UnsupportedTranslation(message: String) : IllegalArgumentException(message)
 
 class ProtocolTranslator {
-    fun hops(from: RelayRoute, to: RelayRoute, streaming: Boolean): Int? = when {
+    fun hops(from: RelayRoute, to: RelayRoute): Int? = when {
         from == to -> 0
         setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.MESSAGES) -> 1
         setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.GEMINI) -> 1
-        !streaming && setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.RESPONSES) -> 1
+        setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.RESPONSES) -> 1
         else -> null
     }
 
@@ -128,7 +128,8 @@ class ProtocolTranslator {
     }
 
     private fun chatToResponses(body: JsonObject): JsonObject {
-        body.allow("model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "tools", "stream")
+        body.allow("model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "tools", "stream", "stream_options")
+        body.obj("stream_options")?.allow("include_usage", "include_obfuscation")
         val items = body.objects("messages").flatMap { message ->
             message.allow("role", "content", "tool_calls", "tool_call_id")
             val role = message.requiredText("role")
@@ -164,6 +165,11 @@ class ProtocolTranslator {
         return buildJsonObject {
             retain(body, "model", "temperature", "top_p")
             put("input", JsonArray(items))
+            put("store", false)
+            body["stream"]?.let { put("stream", it) }
+            body.obj("stream_options")?.get("include_obfuscation")?.let { obfuscation ->
+                put("stream_options", buildJsonObject { put("include_obfuscation", obfuscation) })
+            }
             (body["max_completion_tokens"] ?: body["max_tokens"])?.let { put("max_output_tokens", it) }
             if ("tools" in body) {
                 put(
@@ -180,7 +186,8 @@ class ProtocolTranslator {
     }
 
     private fun responsesToChat(body: JsonObject): JsonObject {
-        body.allow("model", "input", "instructions", "max_output_tokens", "temperature", "top_p", "stream", "tools", "store")
+        body.allow("model", "input", "instructions", "max_output_tokens", "temperature", "top_p", "stream", "tools", "store", "stream_options")
+        body.obj("stream_options")?.allow("include_obfuscation")
         if (body.bool("store")) unsupported("Stored Responses require a native endpoint")
         val messages = mutableListOf<JsonElement>()
         body.text("instructions")?.let { messages += textMessage("developer", it) }
@@ -191,16 +198,19 @@ class ProtocolTranslator {
             for (item in body.objects("input")) {
                 messages += when (item.text("type")) {
                     null, "message" -> {
-                        item.allow("type", "role", "content")
+                        item.allow("type", "role", "content", "id", "status")
                         val text = item.text("content") ?: item.objects("content").joinToString("") { part ->
                             if (part.text("type") !in setOf("input_text", "output_text")) unsupported("Responses conversion requires text")
                             part.requiredText("text")
                         }
                         textMessage(item.requiredText("role"), text)
                     }
-                    "function_call" -> buildJsonObject {
-                        put("role", "assistant")
-                        put("tool_calls", JsonArray(listOf(chatToolCall(item.requiredText("call_id"), item.requiredText("name"), item.requiredText("arguments")))))
+                    "function_call" -> {
+                        val call = chatToolCall(item.requiredText("call_id"), item.requiredText("name"), item.requiredText("arguments"))
+                        val previous = (messages.lastOrNull() as? JsonObject)?.takeIf { it.text("role") == "assistant" }
+                        if (previous != null) messages.removeAt(messages.lastIndex)
+                        val assistant = previous ?: buildJsonObject { put("role", "assistant") }
+                        JsonObject(assistant + ("tool_calls" to JsonArray(assistant.array("tool_calls") + call)))
                     }
                     "function_call_output" -> buildJsonObject {
                         put("role", "tool")
@@ -215,6 +225,16 @@ class ProtocolTranslator {
         return buildJsonObject {
             retain(body, "model", "temperature", "top_p")
             put("messages", JsonArray(messages))
+            if (body.bool("stream")) {
+                put("stream", true)
+                put(
+                    "stream_options",
+                    buildJsonObject {
+                        put("include_usage", true)
+                        body.obj("stream_options")?.get("include_obfuscation")?.let { put("include_obfuscation", it) }
+                    },
+                )
+            }
             body["max_output_tokens"]?.let { put("max_completion_tokens", it) }
             if ("tools" in body) {
                 put(
@@ -287,7 +307,7 @@ class ProtocolTranslator {
             put("object", "response")
             put("status", if (choice.text("finish_reason") == "length") "incomplete" else "completed")
             put("output", JsonArray(output))
-            put("usage", messagesUsage(Usage.from(body)))
+            put("usage", responseUsage(Usage.from(body)))
         }
     }
 
@@ -490,6 +510,12 @@ internal data class Usage(val input: Int = 0, val output: Int = 0) {
 internal fun messagesUsage(usage: Usage) = buildJsonObject {
     put("input_tokens", usage.input)
     put("output_tokens", usage.output)
+}
+
+internal fun responseUsage(usage: Usage) = buildJsonObject {
+    put("input_tokens", usage.input)
+    put("output_tokens", usage.output)
+    put("total_tokens", usage.input.toLong() + usage.output)
 }
 
 internal fun chatUsage(usage: Usage) = buildJsonObject {

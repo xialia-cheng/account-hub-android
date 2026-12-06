@@ -39,11 +39,11 @@ M3/M3e 采用设计资料《01 Google设计技能与m3e视觉规范.md》。账�
 | --- | --- | --- |
 | Chat / Responses / Messages / Gemini 各自直通 | 支持 | 支持事件直通 |
 | Chat ↔ Messages | 基本文本、函数工具、非签名思考内容 | 支持文本、思考内容与函数参数分片聚合 |
-| Chat ↔ Responses | 单轮文本、developer 角色和基础函数工具 | 原生端点直通 |
+| Chat ↔ Responses | 文本、developer 角色和基础函数工具 | 文本、拒答内容、完整函数调用和结算用量双向转换 |
 | Chat ↔ Gemini | 基本文本及普通系统指令 | 支持文本及非签名思考文本 |
 | Messages ↔ Gemini | 使用两端原生路由 | 使用两端原生路由 |
 
-签名思考历史、服务器端会话状态、平台专有工具及无法无损表示的多模态内容，应选择对应原生端点。原生 SSE 透传协议定义的事件。首帧、工具分片及两套输出事件通过本地测试夹具验证。原始事件约定参见 [OpenAI 流式响应](https://developers.openai.com/api/docs/guides/streaming-responses)、[Claude 思考签名](https://platform.claude.com/cookbook/extended-thinking-extended-thinking-with-tool-use)。
+签名思考历史、服务器端会话状态、平台专有工具及无法无损表示的多模态内容，应选择对应原生端点。原生 SSE 透传协议定义的事件。首帧、工具分片及两套输出事件通过本地测试夹具验证。Responses 有状态续写使用原生路由。跨协议的 Responses 流会在函数参数完整后才发出工具调用，Chat 侧按请求选择是否接收独立用量事件。原始事件约定参见 [OpenAI 流式响应](https://developers.openai.com/api/docs/guides/streaming-responses)、[Claude 思考签名](https://platform.claude.com/cookbook/extended-thinking-extended-thinking-with-tool-use)。
 
 ## 导出
 

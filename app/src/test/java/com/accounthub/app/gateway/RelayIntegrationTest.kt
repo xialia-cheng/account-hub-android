@@ -106,6 +106,91 @@ class RelayIntegrationTest {
     }
 
     @Test
+    fun responsesRouteTranslatesAChatStreamAndRejectsStatefulFollowUpOnThatUpstream() = runBlocking {
+        MockWebServer().use { upstream ->
+            val account = upstream("primary", 1).copy(
+                enabledRoutes = setOf(RelayRoute.RESPONSES),
+                upstreamRoutes = setOf(RelayRoute.CHAT),
+            )
+            val repository = TestRepository(listOf(account))
+            val relay = RelayServer(repository, mockHttp(mapOf("primary.test" to upstream)))
+            val port = relay.start(0, token)
+            val mediaType = "application/json".toMediaType()
+            val request = Request.Builder()
+                .url("http://127.0.0.1:$port/v1/responses")
+                .header("Authorization", "Bearer $token")
+                .header("session_id", "responses-test")
+                .post("""{"model":"fast","input":"hello","instructions":"Use SI units","stream":true}""".toRequestBody(mediaType))
+                .build()
+            try {
+                upstream.enqueue(
+                    eventStream(
+                        "data: {\"id\":\"chat_test\",\"model\":\"real-model\",\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n" +
+                            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4}}\n\n" +
+                            "data: [DONE]\n\n",
+                    ),
+                )
+                client.newCall(request).execute().use { response ->
+                    assertEquals(200, response.code)
+                    val sse = response.body!!.string()
+                    assertTrue(sse.contains("event: response.output_text.delta"))
+                    assertTrue(sse.contains("event: response.completed"))
+                    assertTrue(sse.contains("\"total_tokens\":14"))
+                }
+                val sent = upstream.takeRequest(3, TimeUnit.SECONDS)!!
+                assertEquals("/v1/chat/completions", sent.path)
+                val translated = parseObject(sent.body.readUtf8())
+                assertTrue(translated.bool("stream"))
+                assertTrue(translated.requiredObject("stream_options").bool("include_usage"))
+                assertEquals("developer", translated.objects("messages").first().text("role"))
+
+                val followUp = request.newBuilder()
+                    .post("""{"model":"fast","input":"continue","previous_response_id":"resp_chat_test","stream":true}""".toRequestBody(mediaType))
+                    .build()
+                client.newCall(followUp).execute().use { assertEquals(503, it.code) }
+                assertEquals(1, upstream.requestCount)
+            } finally {
+                relay.stop()
+            }
+            assertEquals(10, repository.logs.value.single { it.statusCode == 200 }.promptTokens)
+        }
+    }
+
+    @Test
+    fun topLevelResponsesRateLimitBeforeFirstFrameRetriesAndLaterErrorStaysOnStream() = runBlocking {
+        MockWebServer().use { primary ->
+            MockWebServer().use { secondary ->
+                val accounts = listOf(upstream("primary", 1), upstream("secondary", 2))
+                    .map { it.copy(upstreamRoutes = setOf(RelayRoute.RESPONSES)) }
+                val relay = RelayServer(TestRepository(accounts), mockHttp(mapOf("primary.test" to primary, "secondary.test" to secondary)))
+                val port = relay.start(0, token)
+                try {
+                    primary.enqueue(eventStream("data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\"}\n\n"))
+                    secondary.enqueue(
+                        eventStream(
+                            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fallback\",\"model\":\"real-model\"}}\n\n" +
+                                "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\"}}}\n\n",
+                        ),
+                    )
+                    client.newCall(post(port, stream = true)).execute().use { response ->
+                        assertEquals(200, response.code)
+                        val sse = response.body!!.string()
+                        assertTrue(sse.contains("resp_fallback"))
+                        assertTrue(sse.contains("server_error"))
+                        assertFalse(sse.contains("[DONE]"))
+                    }
+                    assertEquals(1, primary.requestCount)
+                    val requested = secondary.takeRequest(3, TimeUnit.SECONDS)!!
+                    assertEquals("/v1/responses", requested.path)
+                    assertTrue(parseObject(requested.body.readUtf8()).bool("stream"))
+                } finally {
+                    relay.stop()
+                }
+            }
+        }
+    }
+
+    @Test
     fun deepSeekAndNanoGptUseCorrectBillingPathsAndTypes() = runBlocking {
         MockWebServer().use { server ->
             val probe = QuotaProbeAdapter(mockHttp(mapOf("primary.test" to server)))

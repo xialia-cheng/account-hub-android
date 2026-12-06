@@ -76,7 +76,7 @@ class ProtocolTranslatorTest {
     fun geminiNativeBodyAndVersionedEndpointsAreKept() {
         assertEquals("/v1beta/models/gemini:streamGenerateContent", apiEndpoint("https://example.test/v1beta", RelayRoute.GEMINI, "gemini", true).encodedPath)
         assertEquals("/api/v3/chat/completions", apiEndpoint("https://example.test/api/v3", RelayRoute.CHAT, "m", false).encodedPath)
-        assertNull(ProtocolTranslator().hops(RelayRoute.GEMINI, RelayRoute.MESSAGES, false))
+        assertNull(ProtocolTranslator().hops(RelayRoute.GEMINI, RelayRoute.MESSAGES))
     }
 
     @Test

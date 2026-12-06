@@ -168,7 +168,8 @@ class RelayServer(
                 ?: return@flatMap emptyList()
             val upstreams = account.upstreamRoutes.ifEmpty { account.enabledRoutes }
             upstreams.mapNotNull { upstream ->
-                val hops = translator.hops(route, upstream, payload.streaming) ?: return@mapNotNull null
+                if (stateful && upstream != RelayRoute.RESPONSES) return@mapNotNull null
+                val hops = translator.hops(route, upstream) ?: return@mapNotNull null
                 AccountScheduler.Candidate(account, upstream, hops, model)
             }
         }
@@ -264,7 +265,12 @@ class RelayServer(
                 val source = upstream.body?.source() ?: return Failure(502, "Upstream returned an empty body", true)
                 if (payload.streaming) {
                     val parser = SseReader(source)
-                    val stream = if (route == candidate.route) null else streamTranslation(candidate.route, route)
+                    val stream = if (route == candidate.route) {
+                        null
+                    } else {
+                        val includeUsage = payload.body.obj("stream_options")?.bool("include_usage") == true
+                        streamTranslation(candidate.route, route, includeUsage)
+                    }
                     val first = readFirst(parser, stream)
                     usage = usage.merge(first.usage)
                     committed = true
@@ -351,13 +357,15 @@ class RelayServer(
     }
 
     private fun streamErrorStatus(frame: SseFrame): Int? {
-        val error = runCatching { parseObject(frame.data).obj("error") }.getOrNull() ?: return null
+        val error = runCatching { parseObject(frame.data).streamError() }.getOrNull() ?: return null
         error.integer("code")?.takeIf { it in setOf(403, 429, 503, 529) }?.let { return it }
-        return when (error.text("type") ?: error.text("code")) {
-            "rate_limit_error", "rate_limit_exceeded" -> 429
-            "permission_error" -> 403
-            "overloaded_error" -> 503
-            else -> null
+        return listOf(error.text("code"), error.text("type")).firstNotNullOfOrNull {
+            when (it) {
+                "rate_limit_error", "rate_limit_exceeded" -> 429
+                "permission_error" -> 403
+                "overloaded_error" -> 503
+                else -> null
+            }
         }
     }
 

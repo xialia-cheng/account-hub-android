@@ -13,11 +13,17 @@ internal interface StreamTranslation {
     fun end(): List<SseFrame> = emptyList()
 }
 
-internal fun streamTranslation(from: RelayRoute, to: RelayRoute): StreamTranslation = when (from to to) {
+internal fun streamTranslation(
+    from: RelayRoute,
+    to: RelayRoute,
+    includeChatUsage: Boolean = false,
+): StreamTranslation = when (from to to) {
     RelayRoute.CHAT to RelayRoute.MESSAGES -> ChatToMessages()
     RelayRoute.MESSAGES to RelayRoute.CHAT -> MessagesToChat()
     RelayRoute.GEMINI to RelayRoute.CHAT -> GeminiToChatStream()
     RelayRoute.CHAT to RelayRoute.GEMINI -> ChatToGeminiStream()
+    RelayRoute.CHAT to RelayRoute.RESPONSES -> ChatToResponsesStream()
+    RelayRoute.RESPONSES to RelayRoute.CHAT -> ResponsesToChatStream(includeChatUsage)
     else -> unsupported("Unsupported stream conversion")
 }
 
@@ -258,7 +264,7 @@ private class MessagesToChat : StreamTranslation {
     }
 }
 
-private class ToolFragments {
+internal class ToolFragments {
     private val id = StringBuilder()
     private val name = StringBuilder()
     private val arguments = StringBuilder()
