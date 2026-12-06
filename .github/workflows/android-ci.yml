@@ -4,7 +4,7 @@ on:
   pull_request:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   verify:
@@ -25,3 +25,17 @@ jobs:
         with:
           name: account-hub-release-apk
           path: app/build/outputs/apk/release/app-release.apk
+      - name: Publish APK to GitHub Release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk account-hub-v0.1.0-release.apk
+          if gh release view v0.1.0 >/dev/null 2>&1; then
+            gh release upload v0.1.0 account-hub-v0.1.0-release.apk --clobber
+          else
+            gh release create v0.1.0 account-hub-v0.1.0-release.apk \
+              --target main \
+              --title "账号中枢 v0.1.0" \
+              --notes "Android 原生 M3/M3e 测试安装包（R8 瘦身 4.3 MB，内置全部 74 项平台官方图标）。"
+          fi
