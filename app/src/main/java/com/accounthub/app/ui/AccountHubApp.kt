@@ -490,11 +490,13 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             theme = state.theme,
                             fontScale = state.fontScale,
                             updateState = updateState,
+                            hasGithubUpdateToken = state.hasGithubUpdateToken,
                             onSelectTheme = hub::setTheme,
                             onSelectFontScale = hub::setFontScale,
                             onCheckUpdate = { hub.checkForUpdates(silent = false) },
                             onDownloadUpdate = hub::downloadUpdate,
                             onCancelUpdate = hub::cancelUpdateDownload,
+                            onSaveGithubToken = hub::setGithubUpdateToken,
                             onInstallApk = { apkPath ->
                                 val apkFile = java.io.File(apkPath)
                                 if (!apkFile.isFile) {

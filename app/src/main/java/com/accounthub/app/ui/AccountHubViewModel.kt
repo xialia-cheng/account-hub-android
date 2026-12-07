@@ -83,6 +83,7 @@ data class AccountHubUiState(
     val quotaResults: Map<String, QuotaProbeResult> = emptyMap(),
     val probeErrors: Map<String, String> = emptyMap(),
     val runningRelayPort: Int? = null,
+    val hasGithubUpdateToken: Boolean = false,
     val clockNowMs: Long = System.currentTimeMillis(),
     val message: String? = null,
 )
@@ -160,6 +161,7 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 fontScale = preferences.fontScale,
                 theme = preferences.theme,
                 runningRelayPort = runningPort,
+                hasGithubUpdateToken = preferences.hasGithubUpdateToken,
                 clockNowMs = now,
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountHubUiState())
@@ -172,6 +174,13 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         checkForUpdates(silent = true)
     }
 
+    fun setGithubUpdateToken(raw: String) {
+        operation("无法保存 GitHub Token") {
+            app.preferences.setGithubUpdateToken(raw)
+            checkForUpdates(silent = false)
+        }
+    }
+
     fun checkForUpdates(silent: Boolean = false) {
         if (_updateState.value is com.accounthub.app.update.UpdateState.Downloading) return
         updateJob?.cancel()
@@ -179,7 +188,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             if (!silent) {
                 _updateState.value = com.accounthub.app.update.UpdateState.Checking
             }
-            runCatching { com.accounthub.app.update.AppUpdater.fetchLatestRelease() }
+            val token = app.preferences.githubUpdateToken()
+            runCatching { com.accounthub.app.update.AppUpdater.fetchLatestRelease(githubToken = token) }
                 .onSuccess { release ->
                     val newer = com.accounthub.app.update.isNewerRelease(
                         remoteTag = release.tagName,
@@ -211,8 +221,9 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 downloadedBytes = 0L,
                 totalBytes = release.apkSizeBytes,
             )
+            val token = app.preferences.githubUpdateToken()
             runCatching {
-                com.accounthub.app.update.AppUpdater.downloadApk(app, release) { downloaded, total ->
+                com.accounthub.app.update.AppUpdater.downloadApk(app, release, githubToken = token) { downloaded, total ->
                     _updateState.value = com.accounthub.app.update.UpdateState.Downloading(
                         release = release,
                         downloadedBytes = downloaded,

@@ -1,6 +1,8 @@
 package com.accounthub.app.ui.screens
 
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,24 +22,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +57,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.BuildConfig
@@ -71,11 +83,13 @@ fun SettingsScreen(
     theme: ThemePreference,
     fontScale: FontScale,
     updateState: UpdateState,
+    hasGithubUpdateToken: Boolean,
     onSelectTheme: (ThemePreference) -> Unit,
     onSelectFontScale: (FontScale) -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (UpdateReleaseInfo) -> Unit,
     onCancelUpdate: () -> Unit,
+    onSaveGithubToken: (String) -> Unit,
     onInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -91,10 +105,12 @@ fun SettingsScreen(
         item(key = "app_update_card", contentType = "settings_card") {
             AppUpdateCard(
                 updateState = updateState,
+                hasGithubUpdateToken = hasGithubUpdateToken,
                 shape = HubShapes.staticByIndex(index = 0, size = 5),
                 onCheckUpdate = onCheckUpdate,
                 onDownloadUpdate = onDownloadUpdate,
                 onCancelUpdate = onCancelUpdate,
+                onSaveGithubToken = onSaveGithubToken,
                 onInstallApk = onInstallApk,
                 onOpenUrl = onOpenUrl,
             )
@@ -267,14 +283,27 @@ fun SettingsScreen(
 @Composable
 private fun AppUpdateCard(
     updateState: UpdateState,
+    hasGithubUpdateToken: Boolean,
     shape: Shape,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (UpdateReleaseInfo) -> Unit,
     onCancelUpdate: () -> Unit,
+    onSaveGithubToken: (String) -> Unit,
     onInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val density = LocalHubDensity.current
+    var tokenExpanded by remember { mutableStateOf(false) }
+    var tokenInput by remember { mutableStateOf("") }
+    var tokenVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(updateState) {
+        if (updateState is UpdateState.Error &&
+            (updateState.message.contains("404") || updateState.message.contains("401") || updateState.message.contains("私有"))
+        ) {
+            tokenExpanded = true
+        }
+    }
     val (badgeLabel, badgeContainer, badgeContent) = when (updateState) {
         UpdateState.Idle -> Triple(
             "当前 v${BuildConfig.VERSION_NAME}",
@@ -546,6 +575,115 @@ private fun AppUpdateCard(
                         Icon(Icons.Rounded.OpenInBrowser, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("浏览器下载", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { tokenExpanded = !tokenExpanded }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = if (hasGithubUpdateToken) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Text(
+                    text = if (hasGithubUpdateToken) {
+                        "私有仓库更新 Token（已加密保存）"
+                    } else {
+                        "私有仓库更新 Token（可选）"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = if (tokenExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (tokenExpanded) "收起" else "展开",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        AnimatedVisibility(visible = tokenExpanded) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "公开仓库无需配置。若仓库为 Private，请填入仅具备 Contents: Read-only 权限的 GitHub Token（github_pat_ / ghp_），本地经 Keystore AES-256-GCM 加密保存。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = { tokenInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("GitHub Token") },
+                    placeholder = {
+                        Text(if (hasGithubUpdateToken) "已加密保存，输入新值可覆盖" else "github_pat_... 或 ghp_...")
+                    },
+                    visualTransformation = if (tokenVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                            Icon(
+                                imageVector = if (tokenVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (tokenVisible) "隐藏" else "显示",
+                            )
+                        }
+                    },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            onSaveGithubToken(tokenInput)
+                            tokenInput = ""
+                            tokenExpanded = false
+                        },
+                        enabled = tokenInput.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
+                    ) {
+                        Text("保存并检查更新", maxLines = 1, softWrap = false)
+                    }
+                    if (hasGithubUpdateToken) {
+                        OutlinedButton(
+                            onClick = {
+                                onSaveGithubToken("")
+                                tokenInput = ""
+                            },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            Text("清除", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }

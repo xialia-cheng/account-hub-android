@@ -10,6 +10,7 @@ import com.accounthub.app.data.local.CredentialCipher
 import com.accounthub.app.data.local.NoOpCredentialCipher
 import com.accounthub.app.domain.model.FontScale
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
@@ -20,6 +21,7 @@ data class HubPreferences(
     val theme: ThemePreference = ThemePreference.SYSTEM,
     val relayEnabled: Boolean = false,
     val relayPort: Int = 18765,
+    val hasGithubUpdateToken: Boolean = false,
 )
 
 private val Context.hubDataStore by preferencesDataStore("account_hub")
@@ -34,6 +36,7 @@ internal class Preferences(
     private val enabled = booleanPreferencesKey("relay_enabled")
     private val port = intPreferencesKey("relay_port")
     private val token = stringPreferencesKey("relay_token")
+    private val githubToken = stringPreferencesKey("github_update_token")
 
     val values: Flow<HubPreferences> = store.data.map { data ->
         HubPreferences(
@@ -41,6 +44,7 @@ internal class Preferences(
             theme = ThemePreference.entries.firstOrNull { it.name == data[theme] } ?: ThemePreference.SYSTEM,
             relayEnabled = data[enabled] ?: false,
             relayPort = data[port] ?: 18765,
+            hasGithubUpdateToken = !data[githubToken].isNullOrBlank(),
         )
     }
 
@@ -68,5 +72,21 @@ internal class Preferences(
             }
         }
         return cipher.decrypt(requireNotNull(data[token]))
+    }
+
+    suspend fun githubUpdateToken(): String? {
+        val encrypted = store.data.first()[githubToken]
+        return encrypted?.takeIf(String::isNotBlank)?.let { runCatching { cipher.decrypt(it) }.getOrNull() }
+    }
+
+    suspend fun setGithubUpdateToken(raw: String?) {
+        val trimmed = raw?.trim().orEmpty()
+        store.edit { prefs ->
+            if (trimmed.isEmpty()) {
+                prefs.remove(githubToken)
+            } else {
+                prefs[githubToken] = cipher.encrypt(trimmed)
+            }
+        }
     }
 }

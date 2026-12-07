@@ -37,6 +37,7 @@ data class UpdateReleaseInfo(
     val notes: String,
     val apkName: String,
     val downloadUrl: String,
+    val assetApiUrl: String = "",
     val apkSizeBytes: Long,
     val htmlUrl: String,
 )
@@ -97,6 +98,7 @@ internal fun parseLatestReleaseJson(rawJson: String): UpdateReleaseInfo? {
 
     val apkName = (apkAsset["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
     val downloadUrl = (apkAsset["browser_download_url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+    val assetApiUrl = (apkAsset["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
     val apkSize = (apkAsset["size"] as? JsonPrimitive)?.longOrNull ?: 0L
     if (apkName.isBlank() || downloadUrl.isBlank()) return null
 
@@ -107,6 +109,7 @@ internal fun parseLatestReleaseJson(rawJson: String): UpdateReleaseInfo? {
         notes = notes,
         apkName = apkName,
         downloadUrl = downloadUrl,
+        assetApiUrl = assetApiUrl,
         apkSizeBytes = apkSize,
         htmlUrl = htmlUrl,
     )
@@ -120,25 +123,45 @@ object AppUpdater {
         .followSslRedirects(true)
         .build()
 
-    suspend fun fetchLatestRelease(apiUrl: String = GITHUB_RELEASES_API_URL): UpdateReleaseInfo =
-        withContext(Dispatchers.IO) {
-            val request = Request.Builder()
-                .url(apiUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    error("检查更新失败（HTTP ${response.code}）")
-                }
-                val body = response.body?.string().orEmpty()
-                parseLatestReleaseJson(body) ?: error("未在最新 Release 中找到可安装的 APK")
-            }
+    private val noRedirectClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    suspend fun fetchLatestRelease(
+        apiUrl: String = GITHUB_RELEASES_API_URL,
+        githubToken: String? = null,
+    ): UpdateReleaseInfo = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(apiUrl)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
+        val token = githubToken?.trim().orEmpty()
+        if (token.isNotEmpty()) {
+            builder.header("Authorization", "Bearer $token")
         }
+        httpClient.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                val hint = when {
+                    response.code == 404 && token.isEmpty() ->
+                        "当前仓库为私有仓库（HTTP 404），请在下方填入只读 GitHub Token，或在 GitHub 将仓库设为公开"
+                    response.code == 401 ->
+                        "GitHub Token 无效或已过期（HTTP 401），请重新填入"
+                    response.code == 403 ->
+                        "GitHub API 访问受限（HTTP 403，可能触发匿名限流），建议填入只读 GitHub Token"
+                    else -> "检查更新失败（HTTP ${response.code}）"
+                }
+                error(hint)
+            }
+            val body = response.body?.string().orEmpty()
+            parseLatestReleaseJson(body) ?: error("未在最新 Release 中找到可安装的 APK")
+        }
+    }
 
     suspend fun downloadApk(
         context: Context,
         release: UpdateReleaseInfo,
+        githubToken: String? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
@@ -148,7 +171,6 @@ object AppUpdater {
             onProgress(release.apkSizeBytes, release.apkSizeBytes)
             return@withContext targetFile
         }
-        // Clean stale APKs before downloading the new one.
         updatesDir.listFiles()?.forEach { existing ->
             if (existing.name != safeName) existing.delete()
         }
@@ -156,8 +178,30 @@ object AppUpdater {
         val partFile = File(updatesDir, "$safeName.part")
         if (partFile.exists()) partFile.delete()
 
+        val token = githubToken?.trim().orEmpty()
+        val resolvedDownloadUrl = if (token.isNotEmpty() && release.assetApiUrl.startsWith("https://")) {
+            val authReq = Request.Builder()
+                .url(release.assetApiUrl)
+                .header("Accept", "application/octet-stream")
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            noRedirectClient.newCall(authReq).execute().use { resp ->
+                if (resp.isRedirect) {
+                    resp.header("Location")?.takeIf { it.startsWith("https://") }
+                        ?: error("GitHub 未返回有效的签名下载地址")
+                } else if (resp.isSuccessful) {
+                    release.downloadUrl
+                } else {
+                    error("获取私有安装包下载地址失败（HTTP ${resp.code}）")
+                }
+            }
+        } else {
+            release.downloadUrl
+        }
+
         val request = Request.Builder()
-            .url(release.downloadUrl)
+            .url(resolvedDownloadUrl)
             .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
             .build()
 
