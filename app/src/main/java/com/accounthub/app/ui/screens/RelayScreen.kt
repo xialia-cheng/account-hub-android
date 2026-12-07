@@ -80,6 +80,8 @@ fun RelayScreen(
     onToggleRelay: (Boolean, Int) -> Unit,
     onReadRelayToken: suspend () -> String,
     onCheckHealth: suspend (Int) -> RelaySelfTestResult,
+    onReadPoolStatus: () -> Map<String, com.accounthub.app.gateway.AccountScheduler.AccountRuntimeStatus>,
+    onClearCooldown: (String?) -> Unit,
     onCopyText: (String, String) -> Unit,
     onSaveConfigFile: (String, String) -> Unit,
     modifier: Modifier = Modifier,
@@ -146,7 +148,7 @@ fun RelayScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 0, size = 2))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 0, size = 3))
                     .agslEnergySheen(
                         active = isRunning,
                         primary = MaterialTheme.colorScheme.primary,
@@ -242,12 +244,12 @@ fun RelayScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = "健康检查 GET /health · 模型列表 GET /v1/models",
+                        text = "健康检查 GET /health · 模型目录 GET /v1/models · /v1/models/{id}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "路由：/v1/chat/completions · /v1/responses · /v1/messages · /v1beta",
+                        text = "4 协议全互联（含 2 跳互转）：/v1/chat/completions · /v1/responses · /v1/messages · /v1beta",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -342,12 +344,115 @@ fun RelayScreen(
             }
         }
 
+        item(key = "relay_pool_status_card", contentType = "relay_card") {
+            var refreshTick by remember { mutableStateOf(0) }
+            val runtimeMap = remember(logs.size, isRunning, refreshTick) { onReadPoolStatus() }
+            val hasAnyCooldown = runtimeMap.values.any { it.cooldownRemainingMs > 0L }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 3))
+                    .padding(density.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("已接入账号池（Round-Robin 均衡）", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "空闲多号自动轮询分摊请求，429 响应按 Retry-After 精准冷却。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (hasAnyCooldown) {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                onClearCooldown(null)
+                                refreshTick++
+                            },
+                        ) {
+                            Text("解除冷却")
+                        }
+                    }
+                }
+                if (relayAccounts.isEmpty()) {
+                    Text(
+                        text = "尚未开启任何反代账号。可在「账号池」编辑 API 账号 → 高级选项 → 开启「加入本地反代网关」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    relayAccounts.forEach { acc ->
+                        val status = runtimeMap[acc.id]
+                        val cooldownSec = ((status?.cooldownRemainingMs ?: 0L) + 999L) / 1000L
+                        val inflight = status?.inflight ?: 0
+                        val (statusLabel, statusBg, statusFg) = when {
+                            cooldownSec > 0L -> Triple(
+                                "冷却 ${cooldownSec}s",
+                                MaterialTheme.colorScheme.errorContainer,
+                                MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            inflight > 0 -> Triple(
+                                "请求中 $inflight/${acc.concurrencyLimit}",
+                                MaterialTheme.colorScheme.primaryContainer,
+                                MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            else -> Triple(
+                                "就绪",
+                                MaterialTheme.colorScheme.tertiaryContainer,
+                                MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hubContainer(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    borderAlpha = 0.22f,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = acc.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = "池：${acc.poolIds.joinToString(", ")} · 协议：${acc.enabledRoutes.joinToString("/") { it.displayLabel() }.ifBlank { "未选" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
+                                    color = statusFg,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "config_exporter_card", contentType = "relay_card") {
             val targetScroll = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 2))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 2, size = 3))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {

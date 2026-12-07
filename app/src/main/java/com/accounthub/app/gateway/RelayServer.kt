@@ -54,10 +54,25 @@ class RelayServer(
         .retryOnConnectionFailure(false)
         .build()
     private val lifecycle = Mutex()
+    private val discoveredModels = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
     @Volatile var runningPort: Int? = null
         private set
+
+    fun updateDiscoveredModels(accountId: String, models: List<String>) {
+        if (models.isEmpty()) {
+            discoveredModels.remove(accountId)
+        } else {
+            discoveredModels[accountId] = models.distinct()
+        }
+    }
+
+    fun schedulerSnapshot(): Map<String, AccountScheduler.AccountRuntimeStatus> = scheduler.snapshot()
+
+    fun clearCooldown(accountId: String? = null) {
+        if (accountId == null) scheduler.clearAllCooldowns() else scheduler.clearCooldown(accountId)
+    }
 
     suspend fun start(port: Int, localToken: String): Int = lifecycle.withLock {
         require(port in 0..65535 && localToken.length >= 32)
@@ -71,6 +86,9 @@ class RelayServer(
                 get("/health") { call.respondText("ok") }
                 get("/v1/models") {
                     if (call.authorize(localToken)) call.respondModels()
+                }
+                get("/v1/models/{id}") {
+                    if (call.authorize(localToken)) call.respondModel(call.parameters["id"].orEmpty())
                 }
                 for (route in listOf(RelayRoute.CHAT, RelayRoute.RESPONSES, RelayRoute.MESSAGES)) {
                     post(route.path) {
@@ -111,9 +129,18 @@ class RelayServer(
         return true
     }
 
+    private suspend fun collectPoolModels(pool: String): List<String> {
+        val accounts = repository.relayAccounts().filter { pool in it.poolIds }
+        return accounts.flatMap { account ->
+            val aliases = account.modelAliases.keys
+            val discovered = discoveredModels[account.id].orEmpty()
+            aliases + discovered
+        }.distinct().sorted()
+    }
+
     private suspend fun ApplicationCall.respondModels() {
         val pool = request.headers["x-relay-pool"] ?: "default"
-        val models = repository.relayAccounts().filter { pool in it.poolIds }.flatMap { it.modelAliases.keys }.distinct().sorted()
+        val models = collectPoolModels(pool)
         respondText(
             buildJsonObject {
                 put("object", "list")
@@ -130,6 +157,23 @@ class RelayServer(
                         },
                     ),
                 )
+            }.toString(),
+            ContentType.Application.Json,
+        )
+    }
+
+    private suspend fun ApplicationCall.respondModel(modelId: String) {
+        val pool = request.headers["x-relay-pool"] ?: "default"
+        val models = collectPoolModels(pool)
+        if (modelId.isBlank() || modelId !in models) {
+            return problem(404, "Model '$modelId' not found in pool '$pool'")
+        }
+        respondText(
+            buildJsonObject {
+                put("id", modelId)
+                put("object", "model")
+                put("created", 0)
+                put("owned_by", "pocket-relay")
             }.toString(),
             ContentType.Application.Json,
         )

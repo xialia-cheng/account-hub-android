@@ -302,6 +302,7 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             try {
                 val result = app.quota.probe(id, discoverModels)
                 if (app.repository.find(id) != null) {
+                    app.relay.updateDiscoveredModels(id, result.modelIds)
                     selection.update { it.copy(quotaResults = it.quotaResults + (id to result)) }
                 }
             } catch (cancelled: CancellationException) {
@@ -453,6 +454,13 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 "健康检查通过，但 /v1/models 返回 HTTP $modelsCode"
             },
         )
+    }
+
+    fun relaySchedulerSnapshot(): Map<String, com.accounthub.app.gateway.AccountScheduler.AccountRuntimeStatus> =
+        app.relay.schedulerSnapshot()
+
+    fun clearRelayCooldown(accountId: String? = null) {
+        app.relay.clearCooldown(accountId)
     }
 
     private suspend fun updateRelay(active: Boolean, port: Int) = relayLock.withLock {

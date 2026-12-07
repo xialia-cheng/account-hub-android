@@ -24,7 +24,39 @@ internal fun streamTranslation(
     RelayRoute.CHAT to RelayRoute.GEMINI -> ChatToGeminiStream()
     RelayRoute.CHAT to RelayRoute.RESPONSES -> ChatToResponsesStream()
     RelayRoute.RESPONSES to RelayRoute.CHAT -> ResponsesToChatStream(includeChatUsage)
-    else -> unsupported("Unsupported stream conversion")
+    else -> {
+        if (from != to && from != RelayRoute.CHAT && to != RelayRoute.CHAT) {
+            ChainedStreamTranslation(
+                first = streamTranslation(from, RelayRoute.CHAT, includeChatUsage = true),
+                second = streamTranslation(RelayRoute.CHAT, to, includeChatUsage = includeChatUsage),
+            )
+        } else {
+            unsupported("Unsupported stream conversion")
+        }
+    }
+}
+
+private class ChainedStreamTranslation(
+    private val first: StreamTranslation,
+    private val second: StreamTranslation,
+) : StreamTranslation {
+    override val completed: Boolean
+        get() = second.completed
+
+    override fun consume(frame: SseFrame): List<SseFrame> = buildList {
+        for (mid in first.consume(frame)) {
+            addAll(second.consume(mid))
+        }
+    }
+
+    override fun end(): List<SseFrame> = buildList {
+        for (mid in first.end()) {
+            addAll(second.consume(mid))
+        }
+        if (!second.completed) {
+            addAll(second.end())
+        }
+    }
 }
 
 private class ChatToMessages : StreamTranslation {

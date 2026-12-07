@@ -221,4 +221,76 @@ class UiFormattingAndCipherTest {
             com.accounthub.app.domain.adapter.htmlToPlainText("<div>Hello<br/>World &amp; Co</div>"),
         )
     }
+
+    @Test
+    fun protocolTranslatorSupportsTwoHopCanonicalTranslation() {
+        val translator = com.accounthub.app.gateway.ProtocolTranslator()
+        assertEquals(0, translator.hops(com.accounthub.app.domain.model.RelayRoute.CHAT, com.accounthub.app.domain.model.RelayRoute.CHAT))
+        assertEquals(1, translator.hops(com.accounthub.app.domain.model.RelayRoute.CHAT, com.accounthub.app.domain.model.RelayRoute.MESSAGES))
+        assertEquals(2, translator.hops(com.accounthub.app.domain.model.RelayRoute.MESSAGES, com.accounthub.app.domain.model.RelayRoute.GEMINI))
+        assertEquals(2, translator.hops(com.accounthub.app.domain.model.RelayRoute.MESSAGES, com.accounthub.app.domain.model.RelayRoute.RESPONSES))
+        assertEquals(2, translator.hops(com.accounthub.app.domain.model.RelayRoute.RESPONSES, com.accounthub.app.domain.model.RelayRoute.GEMINI))
+
+        val claudeReq = kotlinx.serialization.json.buildJsonObject {
+            put("model", kotlinx.serialization.json.JsonPrimitive("claude-sonnet"))
+            put("max_tokens", kotlinx.serialization.json.JsonPrimitive(256))
+            put(
+                "messages",
+                kotlinx.serialization.json.buildJsonArray {
+                    add(
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("role", kotlinx.serialization.json.JsonPrimitive("user"))
+                            put("content", kotlinx.serialization.json.JsonPrimitive("Hello"))
+                        },
+                    )
+                },
+            )
+        }
+        val geminiReq = translator.request(
+            com.accounthub.app.domain.model.RelayRoute.MESSAGES,
+            com.accounthub.app.domain.model.RelayRoute.GEMINI,
+            claudeReq,
+            "gemini-2.5-pro",
+        )
+        assertTrue("contents" in geminiReq)
+
+        val responsesReq = translator.request(
+            com.accounthub.app.domain.model.RelayRoute.MESSAGES,
+            com.accounthub.app.domain.model.RelayRoute.RESPONSES,
+            claudeReq,
+            "gpt-5",
+        )
+        assertTrue("input" in responsesReq)
+    }
+
+    @Test
+    fun accountSchedulerRotatesRoundRobinAndClearsCooldown() {
+        var now = 1000L
+        val scheduler = com.accounthub.app.gateway.AccountScheduler(clock = { now })
+        val accA = com.accounthub.app.domain.model.Account(
+            id = "a",
+            presetId = "openai",
+            title = "A",
+            category = com.accounthub.app.domain.model.Category.API,
+            authType = com.accounthub.app.domain.model.AuthType.API_KEY,
+        )
+        val accB = accA.copy(id = "b", title = "B")
+        val candidates = listOf(
+            com.accounthub.app.gateway.AccountScheduler.Candidate(accA, com.accounthub.app.domain.model.RelayRoute.CHAT, 0, "gpt-4o"),
+            com.accounthub.app.gateway.AccountScheduler.Candidate(accB, com.accounthub.app.domain.model.RelayRoute.CHAT, 0, "gpt-4o"),
+        )
+
+        val first = scheduler.acquire(candidates, affinity = null)!!
+        assertEquals("a", first.candidate.account.id)
+        first.close()
+
+        val second = scheduler.acquire(candidates, affinity = null)!!
+        assertEquals("b", second.candidate.account.id)
+        second.coolDown(30_000L)
+        second.close()
+
+        assertTrue((scheduler.snapshot()["b"]?.cooldownRemainingMs ?: 0L) > 0L)
+        scheduler.clearCooldown("b")
+        assertEquals(null, scheduler.snapshot()["b"])
+    }
 }

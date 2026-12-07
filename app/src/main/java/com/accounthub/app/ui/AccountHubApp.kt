@@ -476,6 +476,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 onToggleRelay = hub::setRelay,
                                 onReadRelayToken = hub::relayToken,
                                 onCheckHealth = hub::checkRelayHealth,
+                                onReadPoolStatus = hub::relaySchedulerSnapshot,
+                                onClearCooldown = hub::clearRelayCooldown,
                                 onCopyText = ::copyToClipboard,
                                 onSaveConfigFile = { filename, text ->
                                     pendingExportContent = filename to text

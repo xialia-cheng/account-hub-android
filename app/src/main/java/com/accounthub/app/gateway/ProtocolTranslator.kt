@@ -15,10 +15,8 @@ internal class UnsupportedTranslation(message: String) : IllegalArgumentExceptio
 class ProtocolTranslator {
     fun hops(from: RelayRoute, to: RelayRoute): Int? = when {
         from == to -> 0
-        setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.MESSAGES) -> 1
-        setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.GEMINI) -> 1
-        setOf(from, to) == setOf(RelayRoute.CHAT, RelayRoute.RESPONSES) -> 1
-        else -> null
+        from == RelayRoute.CHAT || to == RelayRoute.CHAT -> 1
+        else -> 2
     }
 
     fun request(from: RelayRoute, to: RelayRoute, body: JsonObject, model: String): JsonObject {
@@ -31,7 +29,10 @@ class ProtocolTranslator {
             RelayRoute.CHAT to RelayRoute.GEMINI -> GeminiTranslation.fromChat(overridden)
             RelayRoute.GEMINI to RelayRoute.CHAT -> GeminiTranslation.toChat(overridden)
             RelayRoute.RESPONSES to RelayRoute.CHAT -> responsesToChat(overridden)
-            else -> unsupported("Unsupported protocol conversion")
+            else -> {
+                val canonical = request(from, RelayRoute.CHAT, body, model)
+                request(RelayRoute.CHAT, to, canonical, model)
+            }
         }
     }
 
@@ -44,7 +45,10 @@ class ProtocolTranslator {
             RelayRoute.CHAT to RelayRoute.GEMINI -> GeminiTranslation.responseFromChat(body)
             RelayRoute.GEMINI to RelayRoute.CHAT -> GeminiTranslation.responseToChat(body)
             RelayRoute.RESPONSES to RelayRoute.CHAT -> responseToChatCompletion(body)
-            else -> unsupported("Unsupported protocol conversion")
+            else -> {
+                val canonical = response(from, RelayRoute.CHAT, body)
+                response(RelayRoute.CHAT, to, canonical)
+            }
         }
     }
 
