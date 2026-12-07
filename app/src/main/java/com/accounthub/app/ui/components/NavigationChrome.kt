@@ -319,6 +319,7 @@ fun HubBottomBar(
     current: HubDestination,
     onSelectDestination: (HubDestination) -> Unit,
     relayRunningPort: Int?,
+    hasUpdateAvailable: Boolean = false,
 ) {
     val haptics = rememberHubHaptics()
     NavigationBar(
@@ -336,11 +337,17 @@ fun HubBottomBar(
                     }
                 },
                 icon = {
-                    if (destination == HubDestination.RELAY && relayRunningPort != null) {
+                    val showBadge = (destination == HubDestination.RELAY && relayRunningPort != null) ||
+                        (destination == HubDestination.SETTINGS && hasUpdateAvailable)
+                    if (showBadge) {
                         BadgedBox(
                             badge = {
                                 Badge(
-                                    containerColor = MaterialTheme.colorScheme.tertiary,
+                                    containerColor = if (destination == HubDestination.SETTINGS) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    },
                                 )
                             },
                         ) {

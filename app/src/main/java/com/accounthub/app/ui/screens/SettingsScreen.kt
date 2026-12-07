@@ -18,12 +18,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,9 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.accounthub.app.BuildConfig
 import com.accounthub.app.domain.model.FontScale
 import com.accounthub.app.ui.ThemePreference
 import com.accounthub.app.ui.components.HubSegmentedControl
@@ -47,13 +60,24 @@ import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
+import com.accounthub.app.update.GITHUB_RELEASES_WEB_URL
+import com.accounthub.app.update.UpdateReleaseInfo
+import com.accounthub.app.update.UpdateState
+import java.util.Locale
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsScreen(
     theme: ThemePreference,
     fontScale: FontScale,
+    updateState: UpdateState,
     onSelectTheme: (ThemePreference) -> Unit,
     onSelectFontScale: (FontScale) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: (UpdateReleaseInfo) -> Unit,
+    onCancelUpdate: () -> Unit,
+    onInstallApk: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
@@ -64,11 +88,23 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
+        item(key = "app_update_card", contentType = "settings_card") {
+            AppUpdateCard(
+                updateState = updateState,
+                shape = HubShapes.staticByIndex(index = 0, size = 5),
+                onCheckUpdate = onCheckUpdate,
+                onDownloadUpdate = onDownloadUpdate,
+                onCancelUpdate = onCancelUpdate,
+                onInstallApk = onInstallApk,
+                onOpenUrl = onOpenUrl,
+            )
+        }
+
         item(key = "theme_card", contentType = "settings_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 0, size = 4))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 5))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -97,7 +133,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 4))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 2, size = 5))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -125,19 +161,20 @@ fun SettingsScreen(
                             borderAlpha = 0.22f,
                         )
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "排版预览",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "实时排版预览",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Google Antigravity · AI Pro",
+                            text = "Claude Code · Max 20x",
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -145,8 +182,8 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "82% · ~4.1M tok",
-                            style = MaterialTheme.typography.labelLarge.tabularNumbers.copy(
+                            text = "82%",
+                            style = MaterialTheme.typography.titleSmall.tabularNumbers.copy(
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             color = MaterialTheme.colorScheme.primary,
@@ -174,7 +211,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 2, size = 4))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 3, size = 5))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -201,13 +238,13 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 3, size = 4))
+                    .hubContainer(shape = HubShapes.staticByIndex(index = 4, size = 5))
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("安全与版本信息", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "账号中枢 v${com.accounthub.app.BuildConfig.VERSION_NAME} (#${com.accounthub.app.BuildConfig.VERSION_CODE})（Android 原生 Material 3 Expressive）",
+                    text = "账号中枢 v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})（Android 原生 Material 3 Expressive）",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
@@ -224,6 +261,302 @@ fun SettingsScreen(
     if (showGuideDialog) {
         AllImportGuidesDialog(onDismiss = { showGuideDialog = false })
     }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AppUpdateCard(
+    updateState: UpdateState,
+    shape: Shape,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: (UpdateReleaseInfo) -> Unit,
+    onCancelUpdate: () -> Unit,
+    onInstallApk: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val density = LocalHubDensity.current
+    val (badgeLabel, badgeContainer, badgeContent) = when (updateState) {
+        UpdateState.Idle -> Triple(
+            "当前 v${BuildConfig.VERSION_NAME}",
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        UpdateState.Checking -> Triple(
+            "检查中…",
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        is UpdateState.UpToDate -> Triple(
+            "已是最新",
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+        is UpdateState.Available -> Triple(
+            "新版本 ${updateState.release.tagName}",
+            MaterialTheme.colorScheme.primary,
+            MaterialTheme.colorScheme.onPrimary,
+        )
+        is UpdateState.Downloading -> {
+            val pct = updateState.progress?.let { "${(it * 100).toInt()}%" } ?: "下载中"
+            Triple(pct, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+        }
+        is UpdateState.ReadyToInstall -> Triple(
+            "就绪待安装",
+            MaterialTheme.colorScheme.tertiary,
+            MaterialTheme.colorScheme.onTertiary,
+        )
+        is UpdateState.Error -> Triple(
+            "检查失败",
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .hubContainer(shape = shape)
+            .padding(density.cardPadding),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text("软件内自动更新", style = MaterialTheme.typography.titleMedium)
+            }
+            Surface(
+                color = badgeContainer,
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(
+                    text = badgeLabel,
+                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
+                    color = badgeContent,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
+        Text(
+            text = "当前版本：v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE}) · 固定正式签名，下载后可直接覆盖升级并保留全部数据。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        when (updateState) {
+            UpdateState.Idle, is UpdateState.UpToDate -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onCheckUpdate,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("立即检查更新", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenUrl(GITHUB_RELEASES_WEB_URL) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("历史版本", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            UpdateState.Checking -> {
+                LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = "正在连接 GitHub Releases 获取最新版本信息…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            is UpdateState.Available -> {
+                val release = updateState.release
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hubContainer(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            borderAlpha = 0.25f,
+                        )
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "${release.title} · ${formatMegabytes(release.apkSizeBytes)}",
+                        style = MaterialTheme.typography.labelLarge.tabularNumbers,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (release.notes.isNotBlank()) {
+                        Text(
+                            text = release.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = { onDownloadUpdate(release) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("立即下载更新", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenUrl(release.htmlUrl) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("浏览器", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            is UpdateState.Downloading -> {
+                val progress = updateState.progress
+                if (progress != null) {
+                    LinearWavyProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val progressText = if (updateState.totalBytes > 0L) {
+                        "${formatMegabytes(updateState.downloadedBytes)} / ${formatMegabytes(updateState.totalBytes)}"
+                    } else {
+                        "已下载 ${formatMegabytes(updateState.downloadedBytes)}"
+                    }
+                    Text(
+                        text = "正在下载 ${updateState.release.tagName}（$progressText）",
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onCancelUpdate) {
+                        Icon(Icons.Rounded.Close, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("取消")
+                    }
+                }
+            }
+
+            is UpdateState.ReadyToInstall -> {
+                Text(
+                    text = "安装包 ${updateState.release.apkName} 已下载完成，点击下方按钮立即调起系统安装器完成覆盖升级。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = { onInstallApk(updateState.apkPath) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.InstallMobile, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("立即安装 ${updateState.release.tagName}", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onCheckUpdate,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("重查", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            is UpdateState.Error -> {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = updateState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val rel = updateState.release
+                            if (rel != null) onDownloadUpdate(rel) else onCheckUpdate()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("重试", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenUrl(updateState.release?.htmlUrl ?: GITHUB_RELEASES_WEB_URL) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("浏览器下载", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatMegabytes(bytes: Long): String {
+    if (bytes <= 0L) return "未知大小"
+    val mb = bytes / (1024.0 * 1024.0)
+    return String.format(Locale.US, "%.2f MB", mb)
 }
 
 @Composable

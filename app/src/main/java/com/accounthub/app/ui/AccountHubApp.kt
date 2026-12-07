@@ -63,6 +63,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AccountHubApp(hub: AccountHubViewModel) {
     val state by hub.state.collectAsStateWithLifecycle()
+    val updateState by hub.updateState.collectAsStateWithLifecycle()
     val presetsById = remember(hub.presets) { hub.presets.associateBy { it.id } }
 
     val context = LocalContext.current
@@ -359,10 +360,13 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 )
             },
             bottomBar = {
+                val hasUpdate = updateState is com.accounthub.app.update.UpdateState.Available ||
+                    updateState is com.accounthub.app.update.UpdateState.ReadyToInstall
                 com.accounthub.app.ui.components.HubBottomBar(
                     current = destination,
                     onSelectDestination = { target -> destination = target },
                     relayRunningPort = state.runningRelayPort,
+                    hasUpdateAvailable = hasUpdate,
                 )
             },
             floatingActionButton = {
@@ -479,8 +483,38 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                         HubDestination.SETTINGS -> SettingsScreen(
                             theme = state.theme,
                             fontScale = state.fontScale,
+                            updateState = updateState,
                             onSelectTheme = hub::setTheme,
                             onSelectFontScale = hub::setFontScale,
+                            onCheckUpdate = { hub.checkForUpdates(silent = false) },
+                            onDownloadUpdate = hub::downloadUpdate,
+                            onCancelUpdate = hub::cancelUpdateDownload,
+                            onInstallApk = { apkPath ->
+                                val apkFile = java.io.File(apkPath)
+                                if (!apkFile.isFile) {
+                                    scope.launch { snackbarHostState.showSnackbar("安装包不存在，请重新下载") }
+                                } else if (!com.accounthub.app.update.AppUpdater.canRequestPackageInstalls(context)) {
+                                    runCatching {
+                                        context.startActivity(
+                                            com.accounthub.app.update.AppUpdater.buildInstallPermissionIntent(context),
+                                        )
+                                    }
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("请先开启「允许安装未知应用」，返回后再次点击立即安装")
+                                    }
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            com.accounthub.app.update.AppUpdater.buildInstallApkIntent(context, apkFile),
+                                        )
+                                    }.onFailure { err ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("调起安装器失败：${err.message}")
+                                        }
+                                    }
+                                }
+                            },
+                            onOpenUrl = ::openConsole,
                         )
                     }
                 }

@@ -89,8 +89,13 @@ data class AccountHubUiState(
 
 class AccountHubViewModel internal constructor(private val app: AccountHubApplication) : ViewModel() {
     private val selection = MutableStateFlow(AccountHubUiState())
+    private val _updateState = MutableStateFlow<com.accounthub.app.update.UpdateState>(
+        com.accounthub.app.update.UpdateState.Idle,
+    )
+    val updateState: StateFlow<com.accounthub.app.update.UpdateState> = _updateState
     private val relayLock = Mutex()
     private var probeJob: Job? = null
+    private var updateJob: Job? = null
     private val loopbackHttp = OkHttpClient.Builder()
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -163,6 +168,78 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         operation("启动本地网关失败") {
             val preferences = app.preferences.values.first()
             if (preferences.relayEnabled) updateRelay(true, preferences.relayPort)
+        }
+        checkForUpdates(silent = true)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_updateState.value is com.accounthub.app.update.UpdateState.Downloading) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            if (!silent) {
+                _updateState.value = com.accounthub.app.update.UpdateState.Checking
+            }
+            runCatching { com.accounthub.app.update.AppUpdater.fetchLatestRelease() }
+                .onSuccess { release ->
+                    val newer = com.accounthub.app.update.isNewerRelease(
+                        remoteTag = release.tagName,
+                        currentVersionCode = com.accounthub.app.BuildConfig.VERSION_CODE,
+                        currentVersionName = com.accounthub.app.BuildConfig.VERSION_NAME,
+                    )
+                    _updateState.value = if (newer) {
+                        com.accounthub.app.update.UpdateState.Available(release)
+                    } else {
+                        com.accounthub.app.update.UpdateState.UpToDate(System.currentTimeMillis())
+                    }
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    if (!silent) {
+                        _updateState.value = com.accounthub.app.update.UpdateState.Error(
+                            message = err.message ?: "无法连接 GitHub Releases，请检查网络",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun downloadUpdate(release: com.accounthub.app.update.UpdateReleaseInfo) {
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _updateState.value = com.accounthub.app.update.UpdateState.Downloading(
+                release = release,
+                downloadedBytes = 0L,
+                totalBytes = release.apkSizeBytes,
+            )
+            runCatching {
+                com.accounthub.app.update.AppUpdater.downloadApk(app, release) { downloaded, total ->
+                    _updateState.value = com.accounthub.app.update.UpdateState.Downloading(
+                        release = release,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                    )
+                }
+            }.onSuccess { apkFile ->
+                _updateState.value = com.accounthub.app.update.UpdateState.ReadyToInstall(
+                    release = release,
+                    apkPath = apkFile.absolutePath,
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _updateState.value = com.accounthub.app.update.UpdateState.Error(
+                    message = err.message ?: "安装包下载中断，请重试",
+                    release = release,
+                )
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        val current = _updateState.value
+        updateJob?.cancel()
+        updateJob = null
+        if (current is com.accounthub.app.update.UpdateState.Downloading) {
+            _updateState.value = com.accounthub.app.update.UpdateState.Available(current.release)
         }
     }
 

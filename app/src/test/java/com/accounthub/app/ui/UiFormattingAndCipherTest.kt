@@ -155,4 +155,34 @@ class UiFormattingAndCipherTest {
         assertEquals(165f, best?.refreshRate)
         assertEquals(null, selectBestDisplayMode(emptyList(), 1080, 2400))
     }
+
+    @Test
+    fun appUpdaterParsesReleaseAndComparesBase10Versions() {
+        assertEquals(11, com.accounthub.app.update.parseReleaseVersionCode("v0.1.1"))
+        assertEquals(100, com.accounthub.app.update.parseReleaseVersionCode("v1.0.0"))
+        assertTrue(com.accounthub.app.update.isNewerRelease("v0.1.6", 15, "0.1.5"))
+        assertTrue(com.accounthub.app.update.isNewerRelease("v1.0.0", 99, "0.9.9"))
+        assertFalse(com.accounthub.app.update.isNewerRelease("v0.1.5", 15, "0.1.5"))
+
+        val sampleJson = """
+            {
+              "tag_name": "v0.1.6",
+              "name": "账号中枢 v0.1.6 (abc1234)",
+              "body": "- 新增软件内自动更新",
+              "html_url": "https://github.com/xialia-cheng/account-hub-android/releases/tag/v0.1.6",
+              "assets": [
+                {
+                  "name": "account-hub-v0.1.6-release.apk",
+                  "size": 4500000,
+                  "browser_download_url": "https://github.com/xialia-cheng/account-hub-android/releases/download/v0.1.6/account-hub-v0.1.6-release.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = com.accounthub.app.update.parseLatestReleaseJson(sampleJson)
+        assertEquals("v0.1.6", parsed?.tagName)
+        assertEquals(16, parsed?.versionCode)
+        assertEquals("account-hub-v0.1.6-release.apk", parsed?.apkName)
+        assertEquals(4_500_000L, parsed?.apkSizeBytes)
+    }
 }
