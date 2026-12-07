@@ -27,10 +27,12 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
@@ -110,6 +112,8 @@ fun AccountsScreen(
     onOpenTotp: (Account) -> Unit,
     onEstimateBalance: (Account) -> Unit,
     onOpenConsole: (String) -> Unit,
+    onOpenMailbox: (Account) -> Unit,
+    onCopyEmail: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
@@ -307,6 +311,8 @@ fun AccountsScreen(
                         onOpenTotp = { onOpenTotp(account) },
                         onEstimateBalance = { onEstimateBalance(account) },
                         onOpenConsole = onOpenConsole,
+                        onOpenMailbox = { onOpenMailbox(account) },
+                        onCopyEmail = { onCopyEmail(account.title) },
                         modifier = Modifier.animateItem(
                             fadeInSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
                             placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
@@ -361,15 +367,20 @@ private fun AccountCard(
     onOpenTotp: () -> Unit,
     onEstimateBalance: () -> Unit,
     onOpenConsole: (String) -> Unit,
+    onOpenMailbox: () -> Unit,
+    onCopyEmail: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
     val providerName = preset?.name ?: account.presetId
-    val canLiveProbe = account.billingProbeType != BillingProbe.LOCAL && account.baseUrl.isNotBlank()
+    val isEmailAccount = account.category == Category.EMAIL
+    val canLiveProbe = !isEmailAccount && account.billingProbeType != BillingProbe.LOCAL && account.baseUrl.isNotBlank()
     val canDiscoverModels = account.baseUrl.isNotBlank() &&
         account.category in setOf(Category.API, Category.AI_CODE, Category.AI_CHAT)
-    val supportsManualQuota = account.billingProbeType == BillingProbe.LOCAL ||
-        !preset?.quotas.isNullOrEmpty()
+    val supportsManualQuota = !isEmailAccount && (
+        account.billingProbeType == BillingProbe.LOCAL ||
+            !preset?.quotas.isNullOrEmpty()
+        )
     val needsCredentials = !hasCredentials &&
         account.authType in setOf(
             AuthType.API_KEY,
@@ -378,6 +389,7 @@ private fun AccountCard(
             AuthType.IMAP_APP_PASSWORD,
             AuthType.OAUTH2,
         )
+    val emailProtocolReady = isEmailAccount && hasCredentials && preset?.mail != null
 
     Column(
         modifier = modifier
@@ -454,11 +466,18 @@ private fun AccountCard(
             }
         }
 
-        if (account.customGroup.isNotBlank() || account.relayEnabled || needsCredentials) {
+        if (account.customGroup.isNotBlank() || account.relayEnabled || needsCredentials || emailProtocolReady) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (emailProtocolReady) {
+                    MetaPill(
+                        text = if (account.authType == AuthType.OAUTH2) "OAuth 2.0 就绪" else "IMAP / SMTP 已配置",
+                        container = MaterialTheme.colorScheme.secondaryContainer,
+                        content = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
                 if (account.customGroup.isNotBlank()) {
                     MetaPill(text = "分组 · ${account.customGroup}", container = MaterialTheme.colorScheme.surfaceContainerHigh)
                 }
@@ -569,14 +588,16 @@ private fun AccountCard(
                     QuotaWindowRow(window = window, nowMs = nowMs)
                 }
             }
-        } else if (balances.isEmpty() && account.category != Category.EMAIL) {
+        } else if (balances.isEmpty() && !isEmailAccount) {
             val hint = when {
                 needsCredentials -> "凭证缺失，点击右上角编辑补齐 API Key 或授权凭据后再测活"
                 probeResult != null && probeResult.source == BillingProbe.LOCAL -> "该平台未提供实时查额数据，可按需手动记录台账"
                 account.billingProbeType == BillingProbe.LOCAL && !preset?.quotas.isNullOrEmpty() ->
                     "待记录：点击「记额度」录入当前周期余量"
                 canLiveProbe && account.lastCheckedAt == 0L -> "待检查：点击「测活查额」获取最新余额或额度窗口"
-                else -> "未提供实时数据，当前状态未知"
+                canDiscoverModels && account.lastCheckedAt == 0L -> "待测活：点击「探测模型/协议」验证密钥连通性与可用模型"
+                account.authType == AuthType.WEB_TOTP -> "网页订阅账号：可按需点击「记额度」记录订阅周期余量"
+                else -> "暂未记录额度，可按需点击「记额度」手动维护"
             }
             Text(
                 text = hint,
@@ -662,6 +683,26 @@ private fun AccountCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (isEmailAccount && preset?.mail != null) {
+                AssistChip(
+                    onClick = onOpenMailbox,
+                    label = { Text("打开收件箱") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.MailOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+            if (isEmailAccount) {
+                AssistChip(
+                    onClick = onCopyEmail,
+                    label = { Text("复制地址") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
             if (canLiveProbe) {
                 AssistChip(
                     onClick = { onProbe(false) },
@@ -694,7 +735,7 @@ private fun AccountCard(
                     modifier = Modifier.heightIn(min = 48.dp),
                 )
             }
-            if (account.authType == AuthType.WEB_TOTP) {
+            if (account.authType == AuthType.WEB_TOTP && hasCredentials) {
                 AssistChip(
                     onClick = onOpenTotp,
                     label = { Text("验证码") },
@@ -708,7 +749,7 @@ private fun AccountCard(
             if (consoleUrl.startsWith("https://")) {
                 AssistChip(
                     onClick = { onOpenConsole(consoleUrl) },
-                    label = { Text("控制台") },
+                    label = { Text(if (isEmailAccount) "网页邮箱" else "控制台") },
                     leadingIcon = {
                         Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
                     },

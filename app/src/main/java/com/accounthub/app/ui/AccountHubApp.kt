@@ -429,6 +429,11 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             onOpenTotp = { account -> totpAccount = account },
                             onEstimateBalance = { account -> balanceEstimateAccount = account },
                             onOpenConsole = ::openConsole,
+                            onOpenMailbox = { account ->
+                                selectedInboxAccountId = account.id
+                                destination = HubDestination.INBOX
+                            },
+                            onCopyEmail = { email -> copyToClipboard("邮箱地址", email) },
                         )
 
                         HubDestination.INBOX -> InboxScreen(

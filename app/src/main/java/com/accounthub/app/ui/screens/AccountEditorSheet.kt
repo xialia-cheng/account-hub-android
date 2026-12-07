@@ -29,12 +29,15 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -55,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.data.preset.ProviderPreset
@@ -385,7 +389,9 @@ fun AccountEditorSheet(
                 }
 
                 // 3. Minimal Credentials Section
-                if (activeCategory == Category.EMAIL && activePreset?.mail != null) {
+                val supportsOAuthSwitch = activeCategory == Category.EMAIL &&
+                    (activePreset?.id in setOf("gmail", "outlook") || activeAuthType == AuthType.OAUTH2)
+                if (supportsOAuthSwitch) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = activeAuthType == AuthType.IMAP_APP_PASSWORD,
@@ -494,6 +500,7 @@ fun AccountEditorSheet(
 
                 when (activeAuthType) {
                     AuthType.IMAP_APP_PASSWORD -> {
+                        var showPassword by remember { mutableStateOf(false) }
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
@@ -512,8 +519,16 @@ fun AccountEditorSheet(
                                 }
                                 Text(hint)
                             },
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showPassword) "隐藏授权码" else "显示授权码",
+                                    )
+                                }
+                            },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -533,6 +548,7 @@ fun AccountEditorSheet(
                         )
                     }
                     AuthType.WEB_TOTP -> {
+                        var showTotpSecret by remember { mutableStateOf(false) }
                         val cleanedTotp = remember(totpSecret) { extractTotpSecret(totpSecret) }
                         OutlinedTextField(
                             value = totpSecret,
@@ -548,8 +564,16 @@ fun AccountEditorSheet(
                                 }
                                 Text(msg)
                             },
+                            trailingIcon = {
+                                IconButton(onClick = { showTotpSecret = !showTotpSecret }) {
+                                    Icon(
+                                        imageVector = if (showTotpSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showTotpSecret) "隐藏密钥" else "显示密钥",
+                                    )
+                                }
+                            },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showTotpSecret) VisualTransformation.None else PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -564,6 +588,7 @@ fun AccountEditorSheet(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        var showApiKey by remember { mutableStateOf(false) }
                         val keyHint = remember(apiKey) { detectApiKeyHint(apiKey) }
                         OutlinedTextField(
                             value = apiKey,
@@ -575,8 +600,16 @@ fun AccountEditorSheet(
                                 )
                             },
                             supportingText = keyHint?.let { hint -> { Text("已识别密钥特征：$hint") } },
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showApiKey) "隐藏 API Key" else "显示 API Key",
+                                    )
+                                }
+                            },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (!isEditing && baseUrl.isNotBlank() && apiKey.isNotBlank()) {
