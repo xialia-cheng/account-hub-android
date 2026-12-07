@@ -222,45 +222,50 @@ fun SettingsScreen(
     }
 
     if (showGuideDialog) {
-        val guides = remember { allImportGuideSections() }
-        AlertDialog(
-            onDismissRequest = { showGuideDialog = false },
-            title = { Text("全量导入方式教程") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    guides.forEachIndexed { idx, guide ->
-                        if (idx > 0) HorizontalDivider()
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        AllImportGuidesDialog(onDismiss = { showGuideDialog = false })
+    }
+}
+
+@Composable
+fun AllImportGuidesDialog(onDismiss: () -> Unit) {
+    val guides = remember { allImportGuideSections() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("全量导入方式教程") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                guides.forEachIndexed { idx, guide ->
+                    if (idx > 0) HorizontalDivider()
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = guide.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = guide.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        guide.steps.forEachIndexed { stepIdx, step ->
                             Text(
-                                text = guide.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = guide.summary,
+                                text = "${stepIdx + 1}. $step",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            guide.steps.forEachIndexed { stepIdx, step ->
-                                Text(
-                                    text = "${stepIdx + 1}. $step",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showGuideDialog = false }) {
-                    Text("我知道了")
-                }
-            },
-        )
-    }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("我知道了")
+            }
+        },
+    )
 }

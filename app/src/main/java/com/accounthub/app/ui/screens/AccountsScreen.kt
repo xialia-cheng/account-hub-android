@@ -137,6 +137,8 @@ fun AccountsScreen(
 
     val hasActiveFilter = state.categoryFilter != null ||
         state.providerFilter != null ||
+        state.relayOnlyFilter ||
+        state.customGroupFilter != null ||
         state.searchQuery.isNotBlank()
 
     LazyColumn(

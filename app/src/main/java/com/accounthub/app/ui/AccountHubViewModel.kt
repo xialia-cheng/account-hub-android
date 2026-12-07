@@ -71,6 +71,9 @@ data class AccountHubUiState(
     val credentialPresence: Map<String, Boolean> = emptyMap(),
     val categoryFilter: Category? = null,
     val providerFilter: String? = null,
+    val relayOnlyFilter: Boolean = false,
+    val customGroupFilter: String? = null,
+    val availableCustomGroups: List<Pair<String, Int>> = emptyList(),
     val availableProviders: List<ProviderCount> = emptyList(),
     val groupBy: GroupBy = GroupBy.NONE,
     val searchQuery: String = "",
@@ -119,9 +122,20 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             val frequent = projectedAll.groupingBy(Account::presetId).eachCount()
                 .filterValues { it >= 2 }
                 .map { (id, count) -> ProviderCount(id, names[id] ?: id, count) }
+            val customGroups = projectedAll.asSequence()
+                .map { it.customGroup.trim() }
+                .filter(String::isNotEmpty)
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .map { it.key to it.value }
+            val activeGroup = selected.customGroupFilter?.takeIf { g -> customGroups.any { it.first == g } }
             val provider = selected.providerFilter?.takeIf { id -> frequent.any { it.id == id } }
             val query = selected.searchQuery.trim()
             val visible = projectedAll.asSequence()
+                .filter { !selected.relayOnlyFilter || it.relayEnabled }
+                .filter { activeGroup == null || it.customGroup.trim() == activeGroup }
                 .filter { provider == null || it.presetId == provider }
                 .filter { selected.categoryFilter == null || it.category == selected.categoryFilter }
                 .filter {
@@ -135,6 +149,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 allAccounts = projectedAll,
                 credentialPresence = presence,
                 availableProviders = frequent,
+                availableCustomGroups = customGroups,
+                customGroupFilter = activeGroup,
                 providerFilter = provider,
                 fontScale = preferences.fontScale,
                 theme = preferences.theme,
@@ -164,6 +180,12 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
 
     fun setCategory(category: Category?) = selection.update { it.copy(categoryFilter = category) }
     fun setProvider(id: String?) = selection.update { it.copy(providerFilter = id) }
+    fun setRelayOnlyFilter(enabled: Boolean) = selection.update {
+        it.copy(relayOnlyFilter = enabled, customGroupFilter = if (enabled) null else it.customGroupFilter)
+    }
+    fun setCustomGroupFilter(group: String?) = selection.update {
+        it.copy(customGroupFilter = group, relayOnlyFilter = if (group != null) false else it.relayOnlyFilter)
+    }
     fun setSearch(query: String) = selection.update { it.copy(searchQuery = query) }
     fun setGrouping(group: GroupBy) = selection.update { it.copy(groupBy = group) }
     fun clearMessage() = selection.update { it.copy(message = null) }

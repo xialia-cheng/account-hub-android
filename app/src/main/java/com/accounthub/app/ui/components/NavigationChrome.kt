@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -71,18 +70,29 @@ enum class HubDestination(val label: String, val icon: ImageVector) {
     SETTINGS("设置", Icons.Rounded.Settings),
 }
 
+@androidx.compose.runtime.Immutable
+data class TopMenuEntry(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val badge: String? = null,
+    val selected: Boolean = false,
+    val dividerBefore: Boolean = false,
+    val onClick: () -> Unit,
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun HubTopBar(
     current: HubDestination,
-    onSelectDestination: (HubDestination) -> Unit,
-    onNavigateHome: () -> Unit,
+    pillLabel: String,
+    pillIcon: ImageVector,
+    menuEntries: List<TopMenuEntry>,
     searchQuery: String,
     searchExpanded: Boolean,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     isBusy: Boolean,
-    relayRunningPort: Int?,
 ) {
     val haptics = rememberHubHaptics()
     var menuExpanded by remember { mutableStateOf(false) }
@@ -105,21 +115,6 @@ fun HubTopBar(
                 containerColor = MaterialTheme.colorScheme.surface,
                 scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
             ),
-            navigationIcon = {
-                if (current != HubDestination.ACCOUNTS) {
-                    IconButton(
-                        onClick = {
-                            haptics.click()
-                            onNavigateHome()
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回账号池",
-                        )
-                    }
-                }
-            },
             title = {
                 Box {
                     Row(
@@ -146,21 +141,23 @@ fun HubTopBar(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = current.icon,
+                            imageVector = pillIcon,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = current.label,
+                            text = pillLabel,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         Spacer(Modifier.width(4.dp))
                         Icon(
                             imageVector = Icons.Rounded.ExpandMore,
-                            contentDescription = "切换页面",
+                            contentDescription = "展开快捷菜单",
                             modifier = Modifier
                                 .size(20.dp)
                                 .graphicsLayer { rotationZ = chevronRotation.value },
@@ -174,14 +171,18 @@ fun HubTopBar(
                         shape = TopBarMenuShape,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
-                        HubDestination.entries.forEach { destination ->
-                            val selected = destination == current
+                        menuEntries.forEach { entry ->
+                            if (entry.dividerBefore) {
+                                androidx.compose.material3.HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                            }
                             DropdownMenuItem(
                                 modifier = Modifier
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .then(
-                                        if (selected) {
+                                        if (entry.selected) {
                                             Modifier.background(MaterialTheme.colorScheme.primaryContainer)
                                         } else {
                                             Modifier
@@ -193,23 +194,33 @@ fun HubTopBar(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
-                                            text = destination.label,
+                                            text = entry.label,
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = if (selected) {
+                                            color = if (entry.selected) {
                                                 MaterialTheme.colorScheme.onPrimaryContainer
                                             } else {
                                                 MaterialTheme.colorScheme.onSurface
                                             },
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                         )
-                                        if (destination == HubDestination.RELAY && relayRunningPort != null) {
+                                        entry.badge?.let { badgeText ->
                                             Surface(
-                                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                                color = if (entry.selected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.secondaryContainer
+                                                },
                                                 shape = RoundedCornerShape(8.dp),
                                             ) {
                                                 Text(
-                                                    text = ":$relayRunningPort",
+                                                    text = badgeText,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    color = if (entry.selected) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                                    },
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
                                             }
@@ -218,16 +229,16 @@ fun HubTopBar(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = destination.icon,
+                                        imageVector = entry.icon,
                                         contentDescription = null,
-                                        tint = if (selected) {
+                                        tint = if (entry.selected) {
                                             MaterialTheme.colorScheme.onPrimaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
                                     )
                                 },
-                                trailingIcon = if (selected) {
+                                trailingIcon = if (entry.selected) {
                                     {
                                         Icon(
                                             imageVector = Icons.Rounded.Check,
@@ -242,7 +253,7 @@ fun HubTopBar(
                                 onClick = {
                                     haptics.click()
                                     menuExpanded = false
-                                    onSelectDestination(destination)
+                                    entry.onClick()
                                 },
                             )
                         }

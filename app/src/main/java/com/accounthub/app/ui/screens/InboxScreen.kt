@@ -91,15 +91,22 @@ fun InboxScreen(
     onOpenConsole: (String) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
+    externalSelectedAccountId: String? = null,
+    onSelectedAccountChange: ((String?) -> Unit)? = null,
 ) {
     val density = LocalHubDensity.current
     val scope = rememberCoroutineScope()
     val emailAccounts = remember(accounts) { accounts.filter { it.category == Category.EMAIL } }
-    var selectedAccountId by remember(emailAccounts) {
+    var internalSelectedId by remember(emailAccounts) {
         mutableStateOf(emailAccounts.firstOrNull()?.id)
     }
+    var selectedAccountId = externalSelectedAccountId ?: internalSelectedId
     if (selectedAccountId != null && emailAccounts.none { it.id == selectedAccountId }) {
         selectedAccountId = emailAccounts.firstOrNull()?.id
+    }
+    fun selectAccount(id: String?) {
+        internalSelectedId = id
+        onSelectedAccountChange?.invoke(id)
     }
 
     val mailboxStates = remember { mutableStateMapOf<String, AccountMailboxState>() }
@@ -228,7 +235,7 @@ fun InboxScreen(
                 emailAccounts.forEach { account ->
                     ExpressiveChip(
                         selected = account.id == selectedAccountId,
-                        onClick = { selectedAccountId = account.id },
+                        onClick = { selectAccount(account.id) },
                         label = account.title,
                         leadingContent = {
                             ProviderIconBadge(

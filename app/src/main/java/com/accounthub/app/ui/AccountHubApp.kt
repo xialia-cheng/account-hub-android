@@ -13,7 +13,17 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +75,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     var searchExpanded by remember { mutableStateOf(false) }
 
     var showEditor by remember { mutableStateOf(false) }
+    var showAllGuidesDialog by remember { mutableStateOf(false) }
+    var selectedInboxAccountId by remember { mutableStateOf<String?>(null) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var manualQuotaAccount by remember { mutableStateOf<Account?>(null) }
     var totpAccount by remember { mutableStateOf<Account?>(null) }
@@ -148,6 +160,184 @@ fun AccountHubApp(hub: AccountHubViewModel) {
             )
         }
 
+        val emailAccounts = remember(state.allAccounts) {
+            state.allAccounts.filter { it.category == com.accounthub.app.domain.model.Category.EMAIL }
+        }
+        val activeInboxAccount = emailAccounts.firstOrNull { it.id == selectedInboxAccountId }
+            ?: emailAccounts.firstOrNull()
+        val relayCount = remember(state.allAccounts) { state.allAccounts.count(Account::relayEnabled) }
+
+        val activeGroupFilter = state.customGroupFilter
+        val topPillLabel = when (destination) {
+            HubDestination.ACCOUNTS -> when {
+                state.relayOnlyFilter -> "已接入反代"
+                activeGroupFilter != null -> activeGroupFilter
+                else -> "全部工作区"
+            }
+            HubDestination.INBOX -> activeInboxAccount?.title ?: "收件箱"
+            HubDestination.RELAY -> if (state.runningRelayPort != null) "反代 · :${state.runningRelayPort}" else "反代 · 已停止"
+            HubDestination.SETTINGS -> "外观与偏好"
+        }
+        val topPillIcon = when (destination) {
+            HubDestination.ACCOUNTS -> when {
+                state.relayOnlyFilter -> androidx.compose.material.icons.Icons.Rounded.Hub
+                state.customGroupFilter != null -> androidx.compose.material.icons.Icons.Rounded.FolderOpen
+                else -> destination.icon
+            }
+            else -> destination.icon
+        }
+        val topMenuEntries = when (destination) {
+            HubDestination.ACCOUNTS -> buildList {
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "ws_all",
+                        label = "全部工作区",
+                        icon = androidx.compose.material.icons.Icons.Rounded.AccountBalanceWallet,
+                        badge = "${state.allAccounts.size}",
+                        selected = !state.relayOnlyFilter && state.customGroupFilter == null,
+                        onClick = {
+                            hub.setRelayOnlyFilter(false)
+                            hub.setCustomGroupFilter(null)
+                        },
+                    ),
+                )
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "ws_relay",
+                        label = "已接入反代",
+                        icon = androidx.compose.material.icons.Icons.Rounded.Hub,
+                        badge = "$relayCount",
+                        selected = state.relayOnlyFilter,
+                        onClick = { hub.setRelayOnlyFilter(true) },
+                    ),
+                )
+                state.availableCustomGroups.forEach { (group, count) ->
+                    add(
+                        com.accounthub.app.ui.components.TopMenuEntry(
+                            id = "ws_group_$group",
+                            label = group,
+                            icon = androidx.compose.material.icons.Icons.Rounded.FolderOpen,
+                            badge = "$count",
+                            selected = state.customGroupFilter == group,
+                            onClick = { hub.setCustomGroupFilter(group) },
+                        ),
+                    )
+                }
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "act_add",
+                        label = "添加新账号",
+                        icon = Icons.Rounded.Add,
+                        dividerBefore = true,
+                        onClick = {
+                            editingAccount = null
+                            showEditor = true
+                        },
+                    ),
+                )
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "act_guide",
+                        label = "查看 6 类导入教程",
+                        icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
+                        onClick = { showAllGuidesDialog = true },
+                    ),
+                )
+            }
+            HubDestination.INBOX -> buildList {
+                emailAccounts.forEach { acc ->
+                    add(
+                        com.accounthub.app.ui.components.TopMenuEntry(
+                            id = "mail_${acc.id}",
+                            label = acc.title,
+                            icon = androidx.compose.material.icons.Icons.Rounded.MailOutline,
+                            selected = acc.id == activeInboxAccount?.id,
+                            onClick = { selectedInboxAccountId = acc.id },
+                        ),
+                    )
+                }
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "mail_add",
+                        label = "添加邮箱账号",
+                        icon = Icons.Rounded.Add,
+                        dividerBefore = emailAccounts.isNotEmpty(),
+                        onClick = {
+                            editingAccount = null
+                            showEditor = true
+                        },
+                    ),
+                )
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "mail_guide",
+                        label = "邮箱授权码 / OAuth 教程",
+                        icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
+                        onClick = { showAllGuidesDialog = true },
+                    ),
+                )
+            }
+            HubDestination.RELAY -> listOf(
+                com.accounthub.app.ui.components.TopMenuEntry(
+                    id = "relay_toggle",
+                    label = if (state.runningRelayPort != null) "停止本地网关" else "启动本地网关",
+                    icon = androidx.compose.material.icons.Icons.Rounded.PowerSettingsNew,
+                    badge = state.runningRelayPort?.let { ":$it" },
+                    onClick = {
+                        val running = state.runningRelayPort != null
+                        hub.setRelay(!running, state.runningRelayPort ?: 18765)
+                    },
+                ),
+                com.accounthub.app.ui.components.TopMenuEntry(
+                    id = "relay_copy_token",
+                    label = "复制 POCKET_RELAY_TOKEN",
+                    icon = androidx.compose.material.icons.Icons.Rounded.Key,
+                    onClick = {
+                        scope.launch {
+                            copyToClipboard("POCKET_RELAY_TOKEN", hub.relayToken())
+                        }
+                    },
+                ),
+                com.accounthub.app.ui.components.TopMenuEntry(
+                    id = "relay_guide",
+                    label = "查看客户端接入教程",
+                    icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
+                    dividerBefore = true,
+                    onClick = { showAllGuidesDialog = true },
+                ),
+            )
+            HubDestination.SETTINGS -> listOf(
+                com.accounthub.app.ui.components.TopMenuEntry(
+                    id = "theme_system",
+                    label = "主题：跟随系统",
+                    icon = androidx.compose.material.icons.Icons.Rounded.BrightnessAuto,
+                    selected = state.theme == ThemePreference.SYSTEM,
+                    onClick = { hub.setTheme(ThemePreference.SYSTEM) },
+                ),
+                com.accounthub.app.ui.components.TopMenuEntry(
+                    id = "theme_light",
+                    label = "主题：浅色模式",
+                    icon = androidx.compose.material.icons.Icons.Rounded.LightMode,
+                    selected = state.theme == ThemePreference.LIGHT,
+                    onClick = { hub.setTheme(ThemePreference.LIGHT) },
+                ),
+                com.accounthub.app.ui.components.TopMenuEntry(
+                    id = "theme_dark",
+                    label = "主题：深色模式",
+                    icon = androidx.compose.material.icons.Icons.Rounded.DarkMode,
+                    selected = state.theme == ThemePreference.DARK,
+                    onClick = { hub.setTheme(ThemePreference.DARK) },
+                ),
+                com.accounthub.app.ui.components.TopMenuEntry(
+                    id = "settings_guide",
+                    label = "查看 6 类导入教程",
+                    icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
+                    dividerBefore = true,
+                    onClick = { showAllGuidesDialog = true },
+                ),
+            )
+        }
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.surface,
@@ -155,8 +345,9 @@ fun AccountHubApp(hub: AccountHubViewModel) {
             topBar = {
                 HubTopBar(
                     current = destination,
-                    onSelectDestination = { target -> destination = target },
-                    onNavigateHome = { destination = HubDestination.ACCOUNTS },
+                    pillLabel = topPillLabel,
+                    pillIcon = topPillIcon,
+                    menuEntries = topMenuEntries,
                     searchQuery = state.searchQuery,
                     searchExpanded = searchExpanded,
                     onToggleSearch = {
@@ -165,7 +356,6 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     },
                     onSearchQueryChange = hub::setSearch,
                     isBusy = state.probingAccountId != null,
-                    relayRunningPort = state.runningRelayPort,
                 )
             },
             bottomBar = {
@@ -213,6 +403,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             onClearFilters = {
                                 hub.setCategory(null)
                                 hub.setProvider(null)
+                                hub.setRelayOnlyFilter(false)
+                                hub.setCustomGroupFilter(null)
                                 hub.setSearch("")
                                 searchExpanded = false
                             },
@@ -221,7 +413,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 showEditor = true
                             },
                             onOpenImportGuide = {
-                                destination = HubDestination.SETTINGS
+                                showAllGuidesDialog = true
                             },
                             onEditAccount = { account ->
                                 editingAccount = account
@@ -259,6 +451,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             },
                             onOpenConsole = ::openConsole,
                             onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                            externalSelectedAccountId = activeInboxAccount?.id,
+                            onSelectedAccountChange = { id -> selectedInboxAccountId = id },
                         )
 
                         HubDestination.RELAY -> {
@@ -286,6 +480,12 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     }
                 }
             }
+        }
+
+        if (showAllGuidesDialog) {
+            com.accounthub.app.ui.screens.AllImportGuidesDialog(
+                onDismiss = { showAllGuidesDialog = false },
+            )
         }
 
         if (showEditor) {
