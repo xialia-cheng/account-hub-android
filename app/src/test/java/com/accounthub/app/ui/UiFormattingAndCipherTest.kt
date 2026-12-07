@@ -185,4 +185,40 @@ class UiFormattingAndCipherTest {
         assertEquals("account-hub-v0.1.6-release.apk", parsed?.apkName)
         assertEquals(4_500_000L, parsed?.apkSizeBytes)
     }
+
+    @Test
+    fun mailParsingExtractsOtpAndActionLinks() {
+        assertEquals(
+            "482910",
+            com.accounthub.app.domain.adapter.extractVerificationCode(
+                "登录通知",
+                "您的验证码是：482910，5分钟内有效。",
+            ),
+        )
+        assertEquals(
+            "931042",
+            com.accounthub.app.domain.adapter.extractVerificationCode(
+                "Your verification code",
+                "Use 931042 to sign in to your account.",
+            ),
+        )
+        assertEquals(
+            null,
+            com.accounthub.app.domain.adapter.extractVerificationCode(
+                "2026 年度账单",
+                "您本期消费 100.00 元，感谢支持。",
+            ),
+        )
+        assertEquals(
+            "https://claude.ai/magic-link?token=abc123",
+            com.accounthub.app.domain.adapter.extractActionLink(
+                plainText = "Unsubscribe: https://claude.ai/unsubscribe?id=1",
+                htmlBody = """<a href="https://claude.ai/unsubscribe?id=1">退订</a> <a href="https://claude.ai/magic-link?token=abc123">Sign in</a>""",
+            ),
+        )
+        assertEquals(
+            "Hello\nWorld & Co",
+            com.accounthub.app.domain.adapter.htmlToPlainText("<div>Hello<br/>World &amp; Co</div>"),
+        )
+    }
 }

@@ -368,6 +368,21 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         return app.mail.inbox(connection.preset, connection.credentials, cursor, oauthAccessToken = connection.token)
     }
 
+    suspend fun mailDetail(id: String, uid: Long): com.accounthub.app.domain.adapter.MailDetail {
+        val connection = mailConnection(id)
+        return app.mail.readMessage(connection.preset, connection.credentials, uid, connection.token)
+    }
+
+    suspend fun setMailSeen(id: String, uid: Long, seen: Boolean) {
+        val connection = mailConnection(id)
+        app.mail.setSeen(connection.preset, connection.credentials, uid, seen, connection.token)
+    }
+
+    suspend fun deleteMail(id: String, uid: Long) {
+        val connection = mailConnection(id)
+        app.mail.deleteMessage(connection.preset, connection.credentials, uid, connection.token)
+    }
+
     suspend fun mailCapacity(id: String): List<MailCapacity> {
         val connection = mailConnection(id)
         return app.mail.capacity(connection.preset, connection.credentials, connection.token)

@@ -444,6 +444,9 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             accounts = state.allAccounts,
                             presetsById = presetsById,
                             onFetchInbox = hub::inbox,
+                            onFetchMailDetail = hub::mailDetail,
+                            onSetMailSeen = hub::setMailSeen,
+                            onDeleteMail = hub::deleteMail,
                             onFetchCapacity = hub::mailCapacity,
                             onSendMail = hub::sendMail,
                             onStartOAuth = { accountId, config ->
@@ -459,6 +462,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 }
                             },
                             onOpenConsole = ::openConsole,
+                            onCopyText = ::copyToClipboard,
                             onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                             externalSelectedAccountId = activeInboxAccount?.id,
                             onSelectedAccountChange = { id -> selectedInboxAccountId = id },
