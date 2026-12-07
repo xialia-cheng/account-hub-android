@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -386,29 +387,50 @@ private fun AppUpdateCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        val compactButtonPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
         when (updateState) {
             UpdateState.Idle, is UpdateState.UpToDate -> {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(
                         onClick = onCheckUpdate,
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("立即检查更新", maxLines = 1, softWrap = false)
+                        Text(
+                            "立即检查更新",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = { onOpenUrl(GITHUB_RELEASES_WEB_URL) },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.OpenInBrowser,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("历史版本", maxLines = 1, softWrap = false)
+                        Text(
+                            "历史版本",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -452,25 +474,45 @@ private fun AppUpdateCard(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = { onDownloadUpdate(release) },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("立即下载更新", maxLines = 1, softWrap = false)
+                        Text(
+                            "立即下载更新",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = { onOpenUrl(release.htmlUrl) },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.OpenInBrowser,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(4.dp))
-                        Text("浏览器", maxLines = 1, softWrap = false)
+                        Text(
+                            "浏览器",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -502,7 +544,11 @@ private fun AppUpdateCard(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = onCancelUpdate) {
-                        Icon(Icons.Rounded.Close, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(4.dp))
                         Text("取消")
                     }
@@ -517,23 +563,39 @@ private fun AppUpdateCard(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = { onInstallApk(updateState.apkPath) },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
-                        Icon(Icons.Rounded.InstallMobile, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.InstallMobile,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("立即安装 ${updateState.release.tagName}", maxLines = 1, softWrap = false)
+                        Text(
+                            "立即安装 ${updateState.release.tagName}",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = onCheckUpdate,
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("重查", maxLines = 1, softWrap = false)
+                        Text(
+                            "重查",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -553,28 +615,48 @@ private fun AppUpdateCard(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(
                         onClick = {
                             val rel = updateState.release
                             if (rel != null) onDownloadUpdate(rel) else onCheckUpdate()
                         },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("重试", maxLines = 1, softWrap = false)
+                        Text(
+                            "重试",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = { onOpenUrl(updateState.release?.htmlUrl ?: GITHUB_RELEASES_WEB_URL) },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.OpenInBrowser,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("浏览器下载", maxLines = 1, softWrap = false)
+                        Text(
+                            "浏览器下载",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -659,7 +741,7 @@ private fun AppUpdateCard(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(
                         onClick = {
@@ -668,11 +750,17 @@ private fun AppUpdateCard(
                             tokenExpanded = false
                         },
                         enabled = tokenInput.isNotBlank(),
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 44.dp),
                     ) {
-                        Text("保存并检查更新", maxLines = 1, softWrap = false)
+                        Text(
+                            "保存并检查更新",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     if (hasGithubUpdateToken) {
                         OutlinedButton(
@@ -680,9 +768,15 @@ private fun AppUpdateCard(
                                 onSaveGithubToken("")
                                 tokenInput = ""
                             },
+                            contentPadding = compactButtonPadding,
                             modifier = Modifier.heightIn(min = 44.dp),
                         ) {
-                            Text("清除", maxLines = 1, softWrap = false)
+                            Text(
+                                "清除",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
