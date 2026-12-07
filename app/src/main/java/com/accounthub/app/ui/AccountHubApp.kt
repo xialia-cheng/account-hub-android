@@ -168,14 +168,23 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     relayRunningPort = state.runningRelayPort,
                 )
             },
+            bottomBar = {
+                com.accounthub.app.ui.components.HubBottomBar(
+                    current = destination,
+                    onSelectDestination = { target -> destination = target },
+                    relayRunningPort = state.runningRelayPort,
+                )
+            },
             floatingActionButton = {
-                if (destination == HubDestination.ACCOUNTS) {
+                if (destination == HubDestination.ACCOUNTS && state.allAccounts.isNotEmpty()) {
                     ExtendedFloatingActionButton(
                         onClick = {
                             haptics.click()
                             editingAccount = null
                             showEditor = true
                         },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
                         icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                         text = { Text("添加账号") },
                     )
@@ -210,6 +219,9 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             onAddAccount = {
                                 editingAccount = null
                                 showEditor = true
+                            },
+                            onOpenImportGuide = {
+                                destination = HubDestination.SETTINGS
                             },
                             onEditAccount = { account ->
                                 editingAccount = account

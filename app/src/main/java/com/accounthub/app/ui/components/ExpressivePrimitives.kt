@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -165,8 +166,12 @@ fun rememberInteractionShape(
 @Composable
 fun Modifier.hubContainer(
     shape: Shape = HubShapes.standaloneCard,
-    color: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-    borderAlpha: Float = 0.28f,
+    color: Color = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    },
+    borderAlpha: Float = 0.42f,
     borderWidth: Dp = 0.75.dp,
 ): Modifier {
     val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = borderAlpha)
@@ -272,6 +277,7 @@ fun ExpressiveChip(
     val haptics = rememberHubHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val pressScale = animateFloatAsState(
         targetValue = if (pressed) 0.95f else 1f,
         animationSpec = HubMotion.lessSpringySpec(),
@@ -280,26 +286,28 @@ fun ExpressiveChip(
     val shape = if (selected) ChipSelectedShape else ChipIdleShape
     val containerColorState = animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
+            MaterialTheme.colorScheme.primary
+        } else if (isDark) {
             MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
         },
         animationSpec = HubMotion.lessSpringySpec(),
         label = "chipContainer",
     )
     val contentColor by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.onSecondaryContainer
+            MaterialTheme.colorScheme.onPrimary
         } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
+            MaterialTheme.colorScheme.onSurface
         },
         animationSpec = HubMotion.lessSpringySpec(),
         label = "chipContent",
     )
     val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        Color.Transparent
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     }
 
     CompositionLocalProvider(LocalContentColor provides contentColor) {
@@ -316,7 +324,7 @@ fun ExpressiveChip(
                 .border(0.75.dp, borderColor, shape)
                 .clickable(
                     interactionSource = interactionSource,
-                    indication = null,
+                    indication = androidx.compose.material3.ripple(),
                     role = Role.Button,
                     onClick = {
                         haptics.click()
@@ -355,8 +363,8 @@ fun <T> HubSegmentedControl(
         modifier = modifier
             .hubContainer(
                 shape = SegmentedOuterShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                borderAlpha = 0.28f,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                borderAlpha = 0.48f,
             )
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -366,7 +374,7 @@ fun <T> HubSegmentedControl(
             val isSelected = option == selected
             val bgColorState = animateColorAsState(
                 targetValue = if (isSelected) {
-                    MaterialTheme.colorScheme.secondaryContainer
+                    MaterialTheme.colorScheme.primary
                 } else {
                     Color.Transparent
                 },
@@ -375,7 +383,7 @@ fun <T> HubSegmentedControl(
             )
             val textColor by animateColorAsState(
                 targetValue = if (isSelected) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
+                    MaterialTheme.colorScheme.onPrimary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },

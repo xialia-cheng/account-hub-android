@@ -6,6 +6,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -23,12 +24,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,6 +41,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -122,28 +129,32 @@ fun HubTopBar(
                                 scaleX = s
                                 scaleY = s
                             }
-                            .heightIn(min = 48.dp)
-                            .clip(TopBarTriggerShape)
+                            .heightIn(min = 44.dp)
+                            .hubContainer(
+                                shape = TopBarTriggerShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                borderAlpha = 0.45f,
+                            )
                             .clickable(
                                 interactionSource = titleInteraction,
-                                indication = null,
+                                indication = androidx.compose.material3.ripple(),
                             ) {
                                 haptics.click()
                                 menuExpanded = true
                             }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = current.icon,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = current.label,
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                         )
                         Spacer(Modifier.width(4.dp))
@@ -151,7 +162,7 @@ fun HubTopBar(
                             imageVector = Icons.Rounded.ExpandMore,
                             contentDescription = "切换页面",
                             modifier = Modifier
-                                .size(22.dp)
+                                .size(20.dp)
                                 .graphicsLayer { rotationZ = chevronRotation.value },
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -166,6 +177,16 @@ fun HubTopBar(
                         HubDestination.entries.forEach { destination ->
                             val selected = destination == current
                             DropdownMenuItem(
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .then(
+                                        if (selected) {
+                                            Modifier.background(MaterialTheme.colorScheme.primaryContainer)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
                                 text = {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -175,7 +196,7 @@ fun HubTopBar(
                                             text = destination.label,
                                             style = MaterialTheme.typography.titleSmall,
                                             color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
+                                                MaterialTheme.colorScheme.onPrimaryContainer
                                             } else {
                                                 MaterialTheme.colorScheme.onSurface
                                             },
@@ -200,11 +221,23 @@ fun HubTopBar(
                                         imageVector = destination.icon,
                                         contentDescription = null,
                                         tint = if (selected) {
-                                            MaterialTheme.colorScheme.primary
+                                            MaterialTheme.colorScheme.onPrimaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
                                     )
+                                },
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
                                 },
                                 onClick = {
                                     haptics.click()
@@ -265,6 +298,67 @@ fun HubTopBar(
         AnimatedVisibility(visible = isBusy) {
             LinearWavyProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+fun HubBottomBar(
+    current: HubDestination,
+    onSelectDestination: (HubDestination) -> Unit,
+    relayRunningPort: Int?,
+) {
+    val haptics = rememberHubHaptics()
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+    ) {
+        HubDestination.entries.forEach { destination ->
+            val selected = destination == current
+            NavigationBarItem(
+                selected = selected,
+                onClick = {
+                    if (!selected) {
+                        haptics.click()
+                        onSelectDestination(destination)
+                    }
+                },
+                icon = {
+                    if (destination == HubDestination.RELAY && relayRunningPort != null) {
+                        BadgedBox(
+                            badge = {
+                                Badge(
+                                    containerColor = MaterialTheme.colorScheme.tertiary,
+                                )
+                            },
+                        ) {
+                            Icon(
+                                imageVector = destination.icon,
+                                contentDescription = destination.label,
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = destination.icon,
+                            contentDescription = destination.label,
+                        )
+                    }
+                },
+                label = {
+                    Text(
+                        text = destination.label,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
             )
         }
     }

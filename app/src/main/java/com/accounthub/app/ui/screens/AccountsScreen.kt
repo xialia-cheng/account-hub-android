@@ -101,6 +101,7 @@ fun AccountsScreen(
     onSelectGrouping: (GroupBy) -> Unit,
     onClearFilters: () -> Unit,
     onAddAccount: () -> Unit,
+    onOpenImportGuide: () -> Unit,
     onEditAccount: (Account) -> Unit,
     onDeleteAccount: (Account) -> Unit,
     onProbeAccount: (Account, Boolean) -> Unit,
@@ -235,6 +236,7 @@ fun AccountsScreen(
                     hasActiveFilter = hasActiveFilter,
                     onClearFilters = onClearFilters,
                     onAddAccount = onAddAccount,
+                    onOpenImportGuide = onOpenImportGuide,
                 )
             }
         } else {
@@ -823,63 +825,64 @@ private fun EmptyAccountsState(
     hasActiveFilter: Boolean,
     onClearFilters: () -> Unit,
     onAddAccount: () -> Unit,
+    onOpenImportGuide: () -> Unit,
 ) {
-    Surface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 24.dp),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+            .padding(top = 24.dp)
+            .hubContainer(shape = RoundedCornerShape(28.dp))
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .size(56.dp)
+                .clip(RoundedCornerShape(18.dp)),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(18.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (hasActiveFilter) Icons.Rounded.SearchOff else Icons.Rounded.AccountBalanceWallet,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(40.dp),
-                )
-            }
-            Text(
-                text = if (hasActiveFilter) "当前筛选无匹配账号" else "还没有托管任何账号",
-                style = MaterialTheme.typography.titleMedium,
+            Icon(
+                imageVector = if (hasActiveFilter) Icons.Rounded.SearchOff else Icons.Rounded.AccountBalanceWallet,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(40.dp),
             )
-            Text(
-                text = if (hasActiveFilter) {
-                    "可以清空搜索词或切换分类查看全部账号。"
-                } else {
-                    "支持 74 个主流邮箱、AI 对话、编程 IDE 与 API 平台，凭证本地隔离保存。"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (hasActiveFilter) {
-                OutlinedButton(
-                    onClick = onClearFilters,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("重置筛选")
-                }
+        }
+        Text(
+            text = if (hasActiveFilter) "当前筛选无匹配账号" else "还没有托管任何账号",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            text = if (hasActiveFilter) {
+                "可以清空搜索词或切换分类查看全部账号。"
             } else {
-                Button(
-                    onClick = onAddAccount,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("添加首个账号")
-                }
+                "支持 74 个主流邮箱、AI 对话、编程 IDE 与 API 平台，凭证本地隔离保存。"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (hasActiveFilter) {
+            OutlinedButton(
+                onClick = onClearFilters,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("重置筛选")
+            }
+        } else {
+            Button(
+                onClick = onAddAccount,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("添加首个账号")
+            }
+            TextButton(
+                onClick = onOpenImportGuide,
+                modifier = Modifier.heightIn(min = 44.dp),
+            ) {
+                Text("查看 6 类导入教程")
             }
         }
     }
