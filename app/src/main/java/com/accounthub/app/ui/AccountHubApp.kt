@@ -543,6 +543,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 onSaveAndVerify = hub::saveAndVerify,
                 onAutoProbe = { id -> hub.probe(id, discoverModels = true) },
                 onOpenUrl = ::openConsole,
+                channelSignIn = state.channelSignIn,
+                channelSignedInIds = state.credentialPresence.filterValues { it }.keys,
+                channelRegions = state.channelRegions,
+                onChannelStart = hub::startChannelSignIn,
+                onChannelCode = hub::submitChannelCode,
+                onChannelToken = { id, raw -> hub.submitChannelToken(id, raw, state.channelRegions[id]) },
+                onChannelRegion = hub::setChannelRegion,
+                onChannelCancel = hub::cancelChannelSignIn,
                 onDismiss = {
                     showEditor = false
                     editingAccount = null

@@ -1,0 +1,502 @@
+package com.accounthub.app.domain.channel
+
+import com.accounthub.app.data.preset.appJson
+import com.accounthub.app.domain.model.Credentials
+import com.accounthub.app.domain.model.RelayRoute
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.UUID
+
+/**
+ * 把「网关入站的 OpenAI 请求」改写成各订阅通道官方客户端真正发出的那个请求。
+ *
+ * 三件事按通道差异拆开：
+ *  1. [url] 上游地址（路径不统一，不能走通用 providerBase）
+ *  2. [body] 请求体改写（Trae 的 parts 数组、Qoder 的自定义编码、Codex 的 store）
+ *  3. [headers] 伪装头（UA + 专属头 + 设备指纹 + 认证方案）
+ *
+ * 响应侧的差异由 [ChannelStreamDecoder] 与 [decode] 处理。
+ */
+class ChannelUpstream(
+    private val auth: ChannelAuth,
+    /** Qoder 的 COSY 会话按账号缓存，access token 变了就重建。 */
+    private val cosySessions: MutableMap<String, Pair<String, QoderCosy.Session>> = mutableMapOf(),
+) {
+
+    private val jsonMedia = "application/json".toMediaType()
+
+    /** 组装一次上游请求。 */
+    fun request(
+        channel: Channel,
+        accountId: String,
+        credentials: Credentials,
+        route: RelayRoute,
+        body: JsonObject,
+        stream: Boolean,
+    ): Request {
+        val token = credentials.channelAccessToken?.takeIf(String::isNotBlank)
+            ?: error("Channel account is missing its access token")
+        val region = credentials.channelRegion
+        val spec = channel.upstream
+        val rewritten = body(channel, accountId, credentials, body, stream)
+        // Codex 上游只有 Responses 协议，路径不是 chatPath。
+        val path = if (channel.usesResponsesApi) spec.responsePath else spec.chat(region)
+        val url = when (channel) {
+            Channel.QODER -> qoderUrl(path, region)
+            else -> (spec.base(region).trimEnd('/') + path).toHttpUrl()
+        }
+        val payload = when (channel) {
+            Channel.QODER -> QoderCosy.encode(rewritten.toString().toByteArray())
+            else -> rewritten.toString()
+        }
+        val builder = Request.Builder()
+            .url(url)
+            .post(payload.toRequestBody(jsonMedia))
+            .header("Content-Type", "application/json")
+
+        if (channel == Channel.QODER) {
+            qoderSession(accountId, credentials, token).headers(
+                body = payload,
+                path = url.encodedPath,
+                modelKey = body.text("model").orEmpty(),
+                machineId = uuid(accountId, "machine"),
+                machineToken = "mt_${DeviceIdentity.derive(accountId, "QODER-mtoken")}",
+                machineType = machineType(accountId),
+            ).forEach { (name, value) -> builder.header(name, value) }
+        } else {
+            builder.header("User-Agent", channel.fingerprint.userAgentFor(region))
+            // Trae 的认证方案不是 Bearer，且同一 token 还要再放一份到 x-ide-token。
+            builder.header("Authorization", "${channel.fingerprint.authorizationScheme} $token")
+            channel.fingerprint.duplicatedTokenHeader?.let { builder.header(it, token) }
+            auth.identityHeaders(channel, accountId, region)
+                .forEach { (name, value) -> builder.header(name, value) }
+        }
+        if (stream) builder.header("Accept", "text/event-stream")
+        return builder.build()
+    }
+
+    // ---------------------------------------------------------------- 请求体
+
+    private fun body(
+        channel: Channel,
+        accountId: String,
+        credentials: Credentials,
+        body: JsonObject,
+        stream: Boolean,
+    ): JsonObject = when (channel) {
+        // Codex 上游只认 Responses 协议，且要求 store=false（订阅不落库）。
+        Channel.CODEX -> JsonObject(
+            buildJsonObject {
+                put("store", false)
+                if (body["instructions"] == null) put("instructions", "")
+                if (body["stream"] == null) put("stream", stream)
+            } + (body - "store" - "stream") + ("stream" to JsonPrimitive(stream)),
+        )
+
+        Channel.TRAE -> traeBody(body, stream)
+
+        Channel.WORKBUDDY -> workBuddyBody(body, stream)
+
+        Channel.QODER -> qoderBody(accountId, credentials, body)
+
+        else -> body
+    }
+
+    /**
+     * Trae 的 `llm_raw_chat` 不认 OpenAI 的 messages 形态：
+     * model 叫 model_name，content 必须是 `[{"type":"text","text":...}]` 数组，
+     * 直接传字符串会 400（业务码 4001）。
+     */
+    private fun traeBody(body: JsonObject, stream: Boolean): JsonObject {
+        val messages = body.array("messages").map { element ->
+            val message = element as? JsonObject ?: return@map element
+            val role = when (val raw = message.text("role")) {
+                "human", "user" -> "user"
+                "ai", "model", "assistant" -> "assistant"
+                "system" -> "system"
+                else -> if (raw == null) "user" else "user"
+            }
+            buildJsonObject {
+                put("role", role)
+                put("content", partsOf(message["content"]))
+            }
+        }
+        return buildJsonObject {
+            put("model_name", body.text("model").orEmpty())
+            put("messages", JsonArray(messages))
+            put("stream", stream)
+            // 白名单透传：不认识的字段在 Trae 上会触发 4001。
+            for (key in listOf("temperature", "top_p", "max_tokens", "stop", "presence_penalty", "frequency_penalty")) {
+                body[key]?.let { put(key, it) }
+            }
+        }
+    }
+
+    private fun partsOf(content: JsonElement?): JsonArray = when (content) {
+        is JsonArray -> {
+            val parts = content.mapNotNull { element ->
+                when (element) {
+                    is JsonPrimitive -> textPart(element.content)
+                    is JsonObject -> {
+                        val type = element.text("type")
+                        if (type == null || type == "text") {
+                            textPart(element.text("text").orEmpty())
+                        } else {
+                            element
+                        }
+                    }
+                    else -> textPart("")
+                }
+            }.ifEmpty { listOf(textPart("")) }
+            JsonArray(parts)
+        }
+        is JsonPrimitive -> JsonArray(listOf(textPart(content.content)))
+        else -> JsonArray(listOf(textPart("")))
+    }
+
+    private fun textPart(text: String): JsonObject = buildJsonObject {
+        put("type", "text")
+        put("text", text)
+    }
+
+    /**
+     * WorkBuddy 的上游是 OpenAI 兼容的，但有几处必改：
+     *  - `stop` 传字符串会被拒，要包成数组
+     *  - 空 text 段会报 400 code=11151，补一个空格
+     *  - `stream_options` 不认，删掉
+     */
+    private fun workBuddyBody(body: JsonObject, stream: Boolean): JsonObject {
+        val cleaned = LinkedHashMap<String, JsonElement>()
+        for ((key, value) in body) {
+            when (key) {
+                "stream_options" -> Unit
+                "stop" -> cleaned[key] = if (value is JsonPrimitive && value.isString) {
+                    JsonArray(listOf(value))
+                } else {
+                    value
+                }
+                else -> cleaned[key] = value
+            }
+        }
+        cleaned["stream"] = JsonPrimitive(stream)
+        val messages = (cleaned["messages"] as? JsonArray)?.map { element ->
+            val message = element as? JsonObject ?: return@map element
+            val content = message["content"] as? JsonArray ?: return@map message
+            JsonObject(
+                message + (
+                    "content" to JsonArray(
+                        content.map { part ->
+                            val obj = part as? JsonObject ?: return@map part
+                            if (obj.text("type") == "text" && obj.text("text").isNullOrEmpty()) {
+                                JsonObject(obj + ("text" to JsonPrimitive(" ")))
+                            } else {
+                                part
+                            }
+                        },
+                    )
+                    ),
+            )
+        }
+        if (messages != null) cleaned["messages"] = JsonArray(messages)
+        return JsonObject(cleaned)
+    }
+
+    /**
+     * Qoder 的请求体是官方 baseprompt 骨架 + 少量必填字段。
+     *
+     * 骨架字段（request_id / chat_record_id / model_config / business 等）一个都不能少，
+     * 缺了上游在业务层拒；这里只填必要项，其余交给上游默认。
+     */
+    private fun qoderBody(accountId: String, credentials: Credentials, body: JsonObject): JsonObject {
+        val modelKey = body.text("model").orEmpty()
+        val messages = body.array("messages").map { it as? JsonObject ?: buildJsonObject { } }
+        val prompt = messages.lastOrNull { it.text("role") == "user" }
+            ?.let { flatten(it["content"]) }.orEmpty()
+        val requestId = UUID.randomUUID().toString()
+        val modelConfig = buildJsonObject {
+            put("key", modelKey)
+            put("display_name", modelKey)
+            put("model", "")
+            put("format", "openai")
+            put("is_vl", false)
+            put("is_reasoning", false)
+            put("api_key", "")
+            put("url", "")
+            put("source", "system")
+            put("max_input_tokens", 180_000)
+        }
+        return buildJsonObject {
+            put("request_id", requestId)
+            put("request_set_id", UUID.randomUUID().toString())
+            put("chat_record_id", requestId)
+            put("stream", true)
+            put("chat_task", "FREE_INPUT")
+            put(
+                "chat_context",
+                buildJsonObject {
+                    put("chatPrompt", "")
+                    put(
+                        "text",
+                        buildJsonObject {
+                            put("type", "text")
+                            put("text", prompt)
+                        },
+                    )
+                    put(
+                        "extra",
+                        buildJsonObject {
+                            put("context", JsonArray(emptyList()))
+                            put("modelConfig", modelConfig)
+                            put(
+                                "originalContent",
+                                buildJsonObject {
+                                    put("type", "text")
+                                    put("text", prompt)
+                                },
+                            )
+                        },
+                    )
+                    put("features", JsonArray(emptyList()))
+                    put("imageUrls", JsonArray(emptyList()))
+                },
+            )
+            put("image_urls", JsonArray(emptyList()))
+            put("is_reply", true)
+            put("is_retry", false)
+            put("session_id", accountsSession(accountId, credentials))
+            put("code_language", "")
+            put("source", 1)
+            put("version", "3")
+            put("chat_prompt", "")
+            put(
+                "parameters",
+                buildJsonObject {
+                    body.integer("max_tokens")?.let { put("max_tokens", it) }
+                },
+            )
+            put("aliyun_user_type", QoderCosy.DEFAULT_USER_TYPE)
+            put("session_type", "qodercli")
+            put("agent_id", "agent_common")
+            put("task_id", "common")
+            put("model_config", modelConfig)
+            put("messages", JsonArray(messages))
+            put("tools", body["tools"] ?: JsonArray(emptyList()))
+            put(
+                "business",
+                buildJsonObject {
+                    put("id", UUID.randomUUID().toString())
+                    put("begin_at", System.currentTimeMillis())
+                    put("name", prompt.take(30).ifEmpty { "chat" })
+                    put("product", "cli")
+                    put("type", "agent")
+                    put("stage", "start")
+                    put("model_key", modelKey)
+                    put("version", QoderCosy.VERSION)
+                },
+            )
+        }
+    }
+
+    private fun flatten(content: JsonElement?): String = when (content) {
+        is JsonPrimitive -> content.content
+        is JsonArray -> content.joinToString("\n") { flatten(it) }
+        is JsonObject -> content.text("text").orEmpty()
+        else -> ""
+    }
+
+    // ---------------------------------------------------------------- 响应侧
+
+    /** 非流式响应的通道差异处理。 */
+    fun decode(channel: Channel, body: JsonObject): JsonObject = when (channel) {
+        // Qoder 的 HTTP 层永远是 SSE 信封，非流式由调用方聚合后再进来。
+        Channel.TRAE -> body
+        else -> body
+    }
+
+    // ------------------------------------------------------------------ 内部
+
+    /** Qoder 的推理端点固定带这三个查询参数，缺了上游不认。 */
+    private fun qoderUrl(path: String, region: String?): HttpUrl {
+        val base = Channel.QODER.upstream.base(region).trimEnd('/')
+        val query = "FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
+        return (base + path + "?" + query).toHttpUrl()
+    }
+
+    private fun qoderSession(accountId: String, credentials: Credentials, token: String): QoderCosy.Session {
+        val cached = cosySessions[accountId]
+        if (cached != null && cached.first == token) return cached.second
+        val session = QoderCosy.Session(
+            uid = uuid(accountId, "uid"),
+            nickname = "",
+            accessToken = token,
+            userType = QoderCosy.DEFAULT_USER_TYPE,
+        )
+        cosySessions[accountId] = token to session
+        return session
+    }
+
+    private fun accountsSession(accountId: String, credentials: Credentials): String =
+        credentials.channelRegion.orEmpty() + "-" + uuid(accountId, "session")
+
+    /** 按账号稳定派生的 UUID 形状标识（对齐官方客户端的 machineId 形态）。 */
+    private fun uuid(accountId: String, salt: String): String {
+        val hash = DeviceIdentity.derive(accountId, salt)
+        return buildString {
+            append(hash, 0, 8).append('-')
+            append(hash, 8, 12).append("-4").append(hash, 13, 16).append('-')
+            append('a').append(hash, 17, 20).append('-')
+            append(hash, 20, 32)
+        }
+    }
+
+    private val machineTypes = listOf("windows", "mac", "linux")
+
+    private fun machineType(accountId: String): String =
+        machineTypes[(DeviceIdentity.derive(accountId, "QODER-mtype").first().code) % machineTypes.size]
+
+    /**
+     * 轻量连通性检查：发一次最小请求，只判断 token 能不能过上游。
+     *
+     * 成功返回 null，失败返回可直接展示的原因。用 max_tokens=1 压住消耗。
+     */
+    fun probe(channel: Channel, accountId: String, credentials: Credentials, model: String): String? {
+        val body = buildJsonObject {
+            put("model", model)
+            put(
+                "messages",
+                JsonArray(
+                    listOf(
+                        buildJsonObject {
+                            put("role", "user")
+                            put("content", "hi")
+                        },
+                    ),
+                ),
+            )
+            put("max_tokens", 1)
+            put("stream", false)
+        }
+        val request = try {
+            request(channel, accountId, credentials, RelayRoute.CHAT, body, stream = false)
+        } catch (error: Exception) {
+            return error.message ?: "请求构造失败"
+        }
+        return try {
+            http.newCall(request).execute().use { response ->
+                if (response.isSuccessful) return null
+                val raw = response.body?.string().orEmpty()
+                val parsed = runCatching { appJson.parseToJsonElement(raw).jsonObject }.getOrNull()
+                val detail = parsed?.let { json -> (json["error"] as? JsonObject)?.text("message") ?: json.text("message") }
+                detail?.take(200) ?: "上游拒绝（HTTP ${response.code}）"
+            }
+        } catch (error: java.io.IOException) {
+            "网络不可达：${error.message ?: "未知错误"}"
+        }
+    }
+
+    private val http: okhttp3.OkHttpClient = auth.client
+
+    /** Trae 的模型列表端点，供模型发现使用。 */
+    fun modelsRequest(channel: Channel, accountId: String, credentials: Credentials): Request? {
+        val path = channel.upstream.modelsPath ?: return null
+        val region = credentials.channelRegion
+        return Request.Builder()
+            .url((channel.upstream.base(region).trimEnd('/') + path).toHttpUrl())
+            .header("User-Agent", channel.fingerprint.userAgentFor(region))
+            .header("Authorization", "${channel.fingerprint.authorizationScheme} ${credentials.channelAccessToken.orEmpty()}")
+            .apply {
+                channel.fingerprint.duplicatedTokenHeader?.let {
+                    header(it, credentials.channelAccessToken.orEmpty())
+                }
+                auth.identityHeaders(channel, accountId, region).forEach { (name, value) -> header(name, value) }
+            }
+            .get()
+            .build()
+    }
+}
+
+/** 流式响应里把通道自己的帧翻成 OpenAI chunk。 */
+class ChannelStreamDecoder(private val channel: Channel) {
+    private var started = false
+
+    fun decode(frame: SseFrameLike): List<String> = when (channel) {
+        Channel.TRAE -> traeFrames(frame)
+        Channel.QODER -> qoderFrames(frame)
+        else -> listOf(frame.data)
+    }
+
+    /** Trae 用 event: output + {"response": "..."} 逐段吐正文。 */
+    private fun traeFrames(frame: SseFrameLike): List<String> {
+        if (frame.event == "metadata") return emptyList()
+        if (frame.event == "done") return listOf("[DONE]")
+        if (frame.event == "error") return listOf(frame.data)
+        val parsed = runCatching { appJson.parseToJsonElement(frame.data).jsonObject }.getOrNull()
+            ?: return emptyList()
+        if (frame.event != "output") {
+            if (frame.event == "token_usage") return emptyList()
+            return emptyList()
+        }
+        val text = parsed.text("response")
+        val reasoning = parsed.text("reasoning_content")
+        if (text.isNullOrEmpty() && reasoning.isNullOrEmpty()) return emptyList()
+        return listOf(
+            buildJsonObject {
+                put("object", "chat.completion.chunk")
+                put("id", "trae")
+                put("model", "")
+                put(
+                    "choices",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("index", 0)
+                                put(
+                                    "delta",
+                                    buildJsonObject {
+                                        if (!started) {
+                                            put("role", "assistant")
+                                            started = true
+                                        }
+                                        if (!reasoning.isNullOrEmpty()) put("reasoning_content", reasoning)
+                                        if (!text.isNullOrEmpty()) put("content", text)
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            }.toString(),
+        )
+    }
+
+    /** Qoder 的帧是 {headers, body, statusCodeValue} 信封，body 里才是真正的 chunk。 */
+    private fun qoderFrames(frame: SseFrameLike): List<String> {
+        val outer = runCatching { appJson.parseToJsonElement(frame.data).jsonObject }.getOrNull()
+            ?: return emptyList()
+        val status = outer.text("statusCodeValue")
+        if (status != null && status != "200") {
+            val detail = outer.text("body") ?: frame.data
+            return listOf(
+                buildJsonObject {
+                    put("error", buildJsonObject { put("message", detail.take(400)) })
+                }.toString(),
+            )
+        }
+        val inner = outer.text("body") ?: return emptyList()
+        return listOf(inner)
+    }
+}
+
+/** 解码器只需要这两个字段，用轻量结构承接，避免依赖 gateway 包内部类型。 */
+data class SseFrameLike(val event: String?, val data: String)

@@ -1,6 +1,7 @@
 package com.accounthub.app.ui.components
 
 import com.accounthub.app.data.preset.ProviderPreset
+import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.export.ExportTarget
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.BillingProbe
@@ -150,6 +151,9 @@ fun guideForPreset(
             )
         }
     }
+
+    // 订阅通道（CLIProxyAPI 反代）走自己的说明：三种登录流程的步骤完全不同。
+    Channel.of(id)?.let { channel -> return channelGuide(channel) }
 
     if (authType == AuthType.WEB_TOTP) {
         val consoleUrl = preset?.consoleUrl?.takeIf { it.startsWith("https://") }
@@ -312,3 +316,107 @@ fun allImportGuideSections(): List<ImportGuide> = listOf(
         ),
     ),
 )
+
+/**
+ * 订阅通道的导入说明。
+ *
+ * 每个通道的「token 从哪来」不一样，这里逐条写清楚，因为用户拿不到官方文档
+ * （这些 OAuth 客户端标识本来就是未公开的）。
+ */
+fun channelGuide(channel: Channel): ImportGuide = when (channel) {
+    Channel.CODEX -> ImportGuide(
+        title = "ChatGPT / Codex 订阅直连",
+        summary = "复用 Codex 官方 CLI 的 OAuth 客户端标识，用你的 ChatGPT 订阅额度走 /responses。",
+        steps = listOf(
+            "先保存账号，然后点「开始登录」。",
+            "点「打开授权页」，用你的 ChatGPT 账号登录并同意授权。",
+            "浏览器最后会跳到 http://localhost:1455/auth/callback?code=... 这个页面打不开是正常的。",
+            "把地址栏里整条地址复制，粘回「回调地址或授权码」框，点「完成」。",
+        ),
+        actionLabel = "打开 ChatGPT",
+        actionUrl = "https://chatgpt.com/",
+        tips = "上游只吃 Responses 协议，网关会自动把 chat/messages 请求转过去。授权页出现「选择组织」时选个人空间。",
+    )
+
+    Channel.COPILOT -> ImportGuide(
+        title = "GitHub Copilot 订阅直连",
+        summary = "走 GitHub 官方 device flow，再用 GitHub token 换 Copilot 短期会话 token。",
+        steps = listOf(
+            "先保存账号，然后点「开始登录」，界面会显示一个 8 位代码。",
+            "点「打开授权页」跳到 github.com/login/device，输入那个代码。",
+            "在 GitHub 页面点 Authorize，App 会自动轮询并完成登录。",
+            "GitHub token 长期有效，Copilot 会话 token 到期会自动用前者重新换。",
+        ),
+        actionLabel = "打开 GitHub 授权页",
+        actionUrl = "https://github.com/login/device",
+        tips = "如果账号属于组织且开启了 SSO，需要先在 GitHub 上为该组织批准这个 OAuth App，否则拿不到 Copilot 会话。",
+    )
+
+    Channel.KIMI -> ImportGuide(
+        title = "Kimi Code 订阅直连",
+        summary = "复用 Kimi Code CLI 的设备码流程，按官方客户端形态带 X-Msh-* 设备指纹。",
+        steps = listOf(
+            "先保存账号，然后点「开始登录」，界面会显示一个用户码。",
+            "点「打开授权页」，在 Kimi 页面输入该用户码并确认。",
+            "App 自动轮询，授权成功后直接可用。",
+        ),
+        actionLabel = "打开 Kimi 授权页",
+        actionUrl = "https://auth.kimi.com/",
+        tips = "X-Msh-Device-Id / Device-Name / Device-Model 按账号稳定派生，同一账号永远是同一台「设备」，不要手动改。",
+    )
+
+    Channel.GROK -> ImportGuide(
+        title = "Grok (xAI) 订阅直连",
+        summary = "复用 grok-shell（xAI 官方 CLI）的 OAuth 与版本头，走 cli-chat-proxy。",
+        steps = listOf(
+            "先保存账号，然后点「开始登录」。",
+            "点「打开授权页」，用 X / xAI 账号登录授权。",
+            "浏览器跳到 localhost 回调页打不开是正常的，把整条地址复制粘回来。",
+        ),
+        actionLabel = "打开 xAI",
+        actionUrl = "https://grok.com/",
+        tips = "上游会检查 x-grok-client-version，低于 1.0.13 直接返回 HTTP 426；这里已固定为 1.0.13。",
+    )
+
+    Channel.WORKBUDDY -> ImportGuide(
+        title = "WorkBuddy 订阅直连",
+        summary = "腾讯 WorkBuddy 桌面端没有公开 OAuth 客户端，只能从官方客户端取出 token 粘贴。",
+        steps = listOf(
+            "在电脑上打开 WorkBuddy 桌面端并登录。",
+            "用抓包工具（如 mitmproxy / Charles）抓一次任意对话请求，从请求头里复制 Authorization 后面的 token（去掉 Bearer 前缀）。",
+            "先在这里保存账号、选好区域（国内区 / 国际区），再点「开始登录」，把 token 粘进去。",
+            "点「保存并验证」，通过了才算接入成功。",
+        ),
+        actionLabel = "打开 WorkBuddy 官网",
+        actionUrl = "https://www.codebuddy.cn/",
+        tips = "国内区用 copilot.tencent.com，国际区用 www.workbuddy.ai，两边的 token 不通用，区域选错会一直 403。",
+    )
+
+    Channel.TRAE -> ImportGuide(
+        title = "TRAE 订阅直连",
+        summary = "TRAE 用 Cloud-IDE-JWT 认证，token 需从官方客户端取出。",
+        steps = listOf(
+            "在电脑上打开 TRAE 并登录。",
+            "抓一次对话请求，复制请求头 x-ide-token 的值（Authorization 里 Cloud-IDE-JWT 后面那串是同一个）。",
+            "先保存账号并选好区域，再点「开始登录」把 token 粘进去。",
+            "点「保存并验证」确认可用。",
+        ),
+        actionLabel = "打开 TRAE",
+        actionUrl = "https://www.trae.ai/",
+        tips = "TRAE 的请求体不认 OpenAI 的 messages 形态，网关已自动转成 parts 数组；设备头 X-Device-Id 按账号稳定派生。",
+    )
+
+    Channel.QODER -> ImportGuide(
+        title = "Qoder 订阅直连",
+        summary = "Qoder 每个请求都带 COSY 签名（RSA 包裹会话密钥 + AES 加密身份 + MD5 签名），这里已全部复现。",
+        steps = listOf(
+            "先保存账号并选好区域（国际区 / 国内区）。",
+            "点「开始登录」。国际区会显示设备码：打开授权页输入即可。",
+            "如果拿不到设备码，也可以直接粘贴 access token（账号页 / 开发者工具里都能取）。",
+            "点「保存并验证」确认可用。",
+        ),
+        actionLabel = "打开 Qoder",
+        actionUrl = "https://qoder.com/",
+        tips = "Qoder 的请求体要过一遍自定义 Base64 变体（Encode=1），页面看到的是编码后的内容属正常。cosy-* 头由网关按账号派生。",
+    )
+}

@@ -1,0 +1,260 @@
+package com.accounthub.app.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.accounthub.app.domain.channel.Channel
+import com.accounthub.app.domain.channel.ChannelSignIn
+import com.accounthub.app.domain.channel.OAuthSpec
+
+/**
+ * 订阅通道的登录区。
+ *
+ * 三种流程共用一个组件：按 [step] 的类型分支，而不是给每个通道各写一套界面。
+ * 只在通道（[Channel.of] 非空）的账号上出现。
+ */
+@Composable
+fun ChannelSignInSection(
+    channel: Channel,
+    step: ChannelSignIn?,
+    region: String?,
+    signedIn: Boolean,
+    onStart: () -> Unit,
+    onSubmitCode: (String) -> Unit,
+    onSubmitToken: (String) -> Unit,
+    onSetRegion: (String?) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    var codeInput by remember(step) { mutableStateOf("") }
+    var tokenInput by remember(step) { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("${channel.displayName} 订阅登录", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = channel.oauth.summary(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val busy = step is ChannelSignIn.AwaitingCode ||
+                step is ChannelSignIn.AwaitingDevice ||
+                step is ChannelSignIn.AwaitingPoll
+            if (signedIn && !busy) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "已登录",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        // 分区域：只有分了国内 / 国际的通道才显示。
+        if (channel.upstream.regionBases.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { onSetRegion(null) }, enabled = region == null) {
+                    Text("默认区", style = MaterialTheme.typography.labelMedium)
+                }
+                channel.upstream.regionBases.keys.forEach { key ->
+                    TextButton(onClick = { onSetRegion(key) }, enabled = region != key) {
+                        Text(regionLabel(key), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
+        when (step) {
+            null, ChannelSignIn.Idle, is ChannelSignIn.Done, is ChannelSignIn.Failed -> {
+                if (step is ChannelSignIn.Failed) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Error,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = step.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                }
+                OutlinedButton(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = if (signedIn) "重新登录" else "开始登录",
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+
+            is ChannelSignIn.AwaitingCode -> {
+                Text(
+                    text = "1. 打开授权页登录\n2. 浏览器会跳到打不开的 localhost 页面\n3. 把地址栏整条地址复制回来",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { onOpenUrl(step.authorizationUrl) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("打开授权页", modifier = Modifier.padding(start = 8.dp))
+                }
+                OutlinedTextField(
+                    value = codeInput,
+                    onValueChange = { codeInput = it },
+                    label = { Text("回调地址或授权码") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onSubmitCode(codeInput) },
+                        enabled = codeInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("完成") }
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消") }
+                }
+            }
+
+            is ChannelSignIn.AwaitingDevice -> {
+                Text(
+                    text = "在任意设备打开下面的地址，输入代码完成授权。App 会自动等待。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = step.challenge.userCode,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                }
+                OutlinedButton(
+                    onClick = { onOpenUrl(step.challenge.verificationUri) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("打开授权页", modifier = Modifier.padding(start = 8.dp))
+                }
+                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+            }
+
+            is ChannelSignIn.AwaitingPoll -> {
+                Text(
+                    text = "1. 点下面按钮打开授权页，用浏览器登录\n2. 授权完成后回到 App，会自动拿到登录态\n3. 一直没反应就重新发起，或直接粘贴 token",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "等待网页授权…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onOpenUrl(step.authorizationUrl) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("打开授权页", modifier = Modifier.padding(start = 8.dp))
+                }
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = { tokenInput = it },
+                    label = { Text("或直接粘贴 access token") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    onClick = { onSubmitToken(tokenInput) },
+                    enabled = tokenInput.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("用这个 token") }
+                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+            }
+
+            is ChannelSignIn.AwaitingToken -> {
+                Text(
+                    text = "从官方客户端取出 ${step.label} 粘到下面。取法见「导入说明」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = { tokenInput = it },
+                    label = { Text(step.label) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    onClick = { onSubmitToken(tokenInput) },
+                    enabled = tokenInput.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("保存并验证") }
+            }
+        }
+    }
+}
+
+private fun OAuthSpec.summary(): String = when (this) {
+    is OAuthSpec.PkceLoopback -> "官方客户端 OAuth（PKCE 回环）"
+    is OAuthSpec.DeviceCode -> "设备码登录"
+    is OAuthSpec.PkcePoll -> "官方客户端 OAuth（浏览器授权）"
+    is OAuthSpec.ManualToken -> "从官方客户端粘贴 token"
+}
+
+private fun regionLabel(key: String): String = when (key) {
+    "intl" -> "国际区"
+    "cn" -> "国内区"
+    else -> key
+}

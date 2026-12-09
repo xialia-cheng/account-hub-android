@@ -83,6 +83,10 @@ internal fun mergeCredentials(existing: Credentials?, incoming: Credentials): Cr
             oauthClientId = incoming.oauthClientId ?: existing.oauthClientId,
             oauthState = incoming.oauthState ?: existing.oauthState,
             totpSecret = incoming.totpSecret ?: existing.totpSecret,
+            channelAccessToken = incoming.channelAccessToken ?: existing.channelAccessToken,
+            channelRefreshToken = incoming.channelRefreshToken ?: existing.channelRefreshToken,
+            channelExpiresAt = incoming.channelExpiresAt ?: existing.channelExpiresAt,
+            channelRegion = incoming.channelRegion ?: existing.channelRegion,
         )
     }
 
@@ -91,4 +95,6 @@ internal fun Credentials.hasAnySecret(): Boolean =
         !password.isNullOrBlank() ||
         !oauthClientId.isNullOrBlank() ||
         !oauthState.isNullOrBlank() ||
-        !totpSecret.isNullOrBlank()
+        !totpSecret.isNullOrBlank() ||
+        !channelAccessToken.isNullOrBlank() ||
+        !channelRefreshToken.isNullOrBlank()

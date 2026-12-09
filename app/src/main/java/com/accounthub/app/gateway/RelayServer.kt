@@ -2,6 +2,11 @@ package com.accounthub.app.gateway
 
 import com.accounthub.app.data.repository.AccountRepository
 import com.accounthub.app.domain.adapter.providerKey
+import com.accounthub.app.domain.channel.Channel
+import com.accounthub.app.domain.channel.ChannelAuth
+import com.accounthub.app.domain.channel.ChannelStreamDecoder
+import com.accounthub.app.domain.channel.ChannelUpstream
+import com.accounthub.app.domain.channel.SseFrameLike
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.domain.model.RelayRoute
@@ -54,6 +59,9 @@ class RelayServer(
         .retryOnConnectionFailure(false)
         .build()
     private val lifecycle = Mutex()
+    private val channelAuth = ChannelAuth(http)
+    private val channelUpstream = ChannelUpstream(channelAuth)
+    private val refreshLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val discoveredModels = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
@@ -204,8 +212,11 @@ class RelayServer(
             return call.problem(400, "Set session_id before creating a stateful Responses conversation")
         }
         val candidates = repository.relayAccounts().flatMap { account ->
+            // 订阅通道的账号 baseUrl 可以为空：端点由 Channel 常量决定，不靠用户填。
+            val subscription = Channel.of(account.presetId) != null
             if (payload.pool !in account.poolIds || route !in account.enabledRoutes ||
-                account.baseUrl.isEmpty() || account.expiryDateEpochMs?.let { it <= System.currentTimeMillis() } == true
+                (!subscription && account.baseUrl.isEmpty()) ||
+                account.expiryDateEpochMs?.let { it <= System.currentTimeMillis() } == true
             ) {
                 return@flatMap emptyList()
             }
@@ -251,8 +262,14 @@ class RelayServer(
         ) {
             return Failure(503, "Account configuration changed", true)
         }
-        val secret = current.second.apiKey?.takeIf(String::isNotBlank)
+        // 订阅通道 token 快过期就先续期，免得请求到一半失效。
+        val credentials = refreshChannelCredentials(account.id, Channel.of(account.presetId), current.second)
+        val secret = credentials.apiKey?.takeIf(String::isNotBlank)
+            ?: credentials.channelAccessToken?.takeIf(String::isNotBlank)
             ?: return Failure(503, "An enabled account is missing an API key", true)
+        // 订阅通道（CLIProxyAPI 反代）走自己的端点与伪装头，不经过通用 provider 规则。
+        val channel = Channel.of(account.presetId)
+            ?.takeIf { credentials.channelAccessToken?.isNotBlank() == true }
         val body = try {
             val translated = translator.request(route, candidate.route, payload.body, candidate.model)
             if (route == RelayRoute.GEMINI && candidate.route == RelayRoute.CHAT && payload.streaming) {
@@ -270,11 +287,22 @@ class RelayServer(
         }
 
         val request = try {
-            Request.Builder()
-                .url(apiEndpoint(account.baseUrl, candidate.route, candidate.model, payload.streaming))
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
-                .providerKey(candidate.route, secret)
-                .build()
+            if (channel != null) {
+                channelUpstream.request(
+                    channel = channel,
+                    accountId = account.id,
+                    credentials = credentials,
+                    route = candidate.route,
+                    body = body,
+                    stream = payload.streaming,
+                )
+            } else {
+                Request.Builder()
+                    .url(apiEndpoint(account.baseUrl, candidate.route, candidate.model, payload.streaming))
+                    .post(body.toString().toRequestBody("application/json".toMediaType()))
+                    .providerKey(candidate.route, secret)
+                    .build()
+            }
         } catch (_: IllegalArgumentException) {
             return Failure(502, "Invalid upstream configuration", true)
         }
@@ -308,7 +336,8 @@ class RelayServer(
                         val includeUsage = payload.body.obj("stream_options")?.bool("include_usage") == true
                         streamTranslation(candidate.route, route, includeUsage)
                     }
-                    val first = readFirst(parser, stream)
+                    val decoder = channel?.let { ChannelStreamDecoder(it) }
+                    val first = readFirst(parser, stream, decoder)
                     usage = usage.merge(first.usage)
                     committed = true
                     lease.bind(payload.affinity)
@@ -316,11 +345,13 @@ class RelayServer(
                         for (frame in first.frames) writeFully(frame.encode().encodeToByteArray())
                         flush()
                         while (stream?.completed != true) {
-                            val frame = runInterruptible(Dispatchers.IO) { parser.read() } ?: break
-                            usage = usage.merge(usageFrom(frame))
-                            val outgoing = stream?.consume(frame) ?: listOf(frame)
-                            for (event in outgoing) writeFully(event.encode().encodeToByteArray())
-                            if (outgoing.isNotEmpty()) flush()
+                            val raw = runInterruptible(Dispatchers.IO) { parser.read() } ?: break
+                            for (frame in channelFrames(decoder, raw)) {
+                                usage = usage.merge(usageFrom(frame))
+                                val outgoing = stream?.consume(frame) ?: listOf(frame)
+                                for (event in outgoing) writeFully(event.encode().encodeToByteArray())
+                                if (outgoing.isNotEmpty()) flush()
+                            }
                         }
                         if (stream != null && !stream.completed) {
                             for (event in stream.end()) writeFully(event.encode().encodeToByteArray())
@@ -379,11 +410,59 @@ class RelayServer(
         }
     }
 
-    private suspend fun readFirst(reader: SseReader, stream: StreamTranslation?): FirstFrames {
+    /**
+     * 通道 token 续期。
+     *
+     * 只有能自动续期的通道才会走这里；失败时沿用旧 token（可能还能用），
+     * 真失效会由上游 401 反映出来。
+     */
+    private suspend fun refreshChannelCredentials(
+        accountId: String,
+        channel: Channel?,
+        credentials: com.accounthub.app.domain.model.Credentials,
+    ): com.accounthub.app.domain.model.Credentials {
+        if (channel == null || !channelAuth.canRefresh(channel) || !channelAuth.needsRefresh(credentials)) {
+            return credentials
+        }
+        // 同一账号同时只允许一个刷新，避免并发请求把 refresh_token 用废。
+        val lock = refreshLocks.getOrPut(accountId) { Mutex() }
+        return lock.withLock {
+            val latest = repository.findWithCredentials(accountId)?.second ?: return@withLock credentials
+            if (!channelAuth.needsRefresh(latest)) return@withLock latest
+            try {
+                val tokens = withContext(Dispatchers.IO) { channelAuth.refresh(channel, latest) }
+                val renewed = latest.copy(
+                    channelAccessToken = tokens.accessToken,
+                    channelRefreshToken = tokens.refreshToken ?: latest.channelRefreshToken,
+                    channelExpiresAt = tokens.expiresAtEpochMs,
+                )
+                repository.save(repository.find(accountId) ?: return@withLock latest, renewed)
+                renewed
+            } catch (error: Exception) {
+                System.err.println("Pocket Relay could not refresh the channel token: ${error.javaClass.simpleName}")
+                latest
+            }
+        }
+    }
+
+    /** 订阅通道的帧形状与 OpenAI 不同，先解码成标准 chunk 再走通用流程。 */
+    private fun channelFrames(decoder: ChannelStreamDecoder?, frame: SseFrame): List<SseFrame> {
+        if (decoder == null) return listOf(frame)
+        return decoder.decode(SseFrameLike(frame.event, frame.data)).map { data ->
+            SseFrame(if (data == "[DONE]") null else frame.event, data)
+        }
+    }
+
+    private suspend fun readFirst(
+        reader: SseReader,
+        stream: StreamTranslation?,
+        decoder: ChannelStreamDecoder? = null,
+    ): FirstFrames {
         var usage = Usage()
         repeat(256) {
-            val event = runInterruptible(Dispatchers.IO) { reader.read() } ?: throw IOException("No SSE event")
-            if (!event.isPing) {
+            val raw = runInterruptible(Dispatchers.IO) { reader.read() } ?: throw IOException("No SSE event")
+            for (event in channelFrames(decoder, raw)) {
+                if (event.isPing) continue
                 streamErrorStatus(event)?.let { throw RetryableStreamError(it) }
                 usage = usage.merge(usageFrom(event))
                 val converted = stream?.consume(event) ?: listOf(event)

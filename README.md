@@ -16,5 +16,6 @@ Windows 使用 `gradlew.bat`。调试 APK 位于 `app/build/outputs/apk/debug/ap
 
 - [架构、ViewModel 和网关协议](docs/ARCHITECTURE_HANDOFF.md)
 - [平台预设、查额条件与数据来源](docs/PROVIDERS_SPEC.md)
+- [订阅通道（CLIProxyAPI 反代）](docs/SUBSCRIPTION_CHANNELS.md)
 
 Room 凭证字段按个人测试版方案保存在应用私有目录，应用关闭 Android 自动备份。请使用自有测试账号和独立 API Key。Pocket Relay 默认关闭，监听 `127.0.0.1`，启用后要求本地鉴权令牌，上游使用 HTTPS。桌面应用里的 `127.0.0.1` 指桌面自己，同设备连通或配置显式端口转发后才能访问手机网关。

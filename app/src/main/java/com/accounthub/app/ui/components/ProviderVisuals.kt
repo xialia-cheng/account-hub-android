@@ -89,7 +89,7 @@ internal fun brandAssetFor(presetId: String): BrandAsset = when (presetId) {
     "modelarts" -> BrandAsset.Png("huaweicloud-color.png")
     "jiutian" -> BrandAsset.Vector(R.drawable.ic_brand_chinamobile, "ic_brand_chinamobile")
     "yuanjing" -> BrandAsset.Vector(R.drawable.ic_brand_chinaunicom, "ic_brand_chinaunicom")
-    "kimi" -> BrandAsset.Png("kimi-color.png")
+    "kimi", "kimi-code" -> BrandAsset.Png("kimi-color.png")
     "zhipu" -> BrandAsset.Png("zhipu-color.png")
     "minimax" -> BrandAsset.Png("minimax-color.png")
     "stepfun" -> BrandAsset.Png("stepfun-color.png")

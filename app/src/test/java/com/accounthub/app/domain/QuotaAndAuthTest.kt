@@ -68,7 +68,7 @@ class QuotaAndAuthTest {
     fun assetsHaveUniqueIdsAndNetworkDefaults() {
         val assets = File("src/main/assets")
         val presets = ProviderPresetLoader.parse(assets.resolve("providers.json").readText())
-        assertEquals(74, presets.size)
+        assertEquals(75, presets.size)
         assertEquals("imap.gmail.com", presets.first().mail?.imapHost)
         assertTrue(presets.single { it.id == "netease-163" }.mail!!.imapId)
         BenchmarkLoader.parse(assets.resolve("quota_benchmarks.json").readText()).forEach { record ->

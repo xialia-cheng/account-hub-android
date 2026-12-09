@@ -14,6 +14,10 @@ import com.accounthub.app.domain.adapter.MailPage
 import com.accounthub.app.domain.adapter.OAuthConfiguration
 import com.accounthub.app.domain.adapter.QuotaProbeResult
 import com.accounthub.app.domain.adapter.TotpGenerator
+import com.accounthub.app.domain.channel.Channel
+import com.accounthub.app.domain.channel.ChannelSignIn
+import com.accounthub.app.domain.channel.ChannelTokens
+import com.accounthub.app.domain.channel.DeviceCodeChallenge
 import com.accounthub.app.domain.estimator.ModelRate
 import com.accounthub.app.domain.estimator.ResetDetector
 import com.accounthub.app.domain.estimator.TokenRunwayEstimator
@@ -85,6 +89,10 @@ data class AccountHubUiState(
     val runningRelayPort: Int? = null,
     val hasGithubUpdateToken: Boolean = false,
     val clockNowMs: Long = System.currentTimeMillis(),
+    /** 订阅通道登录进行态：账号 id -> 当前步骤。 */
+    val channelSignIn: Map<String, ChannelSignIn> = emptyMap(),
+    /** 通道区域选择，仅用于界面回显；真实值存在加密凭据里。 */
+    val channelRegions: Map<String, String> = emptyMap(),
     val message: String? = null,
 )
 
@@ -254,17 +262,23 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         }
     }
 
-    fun newAccount(preset: ProviderPreset, title: String): Account = Account(
-        id = UUID.randomUUID().toString(),
-        presetId = preset.id,
-        title = title,
-        category = preset.category,
-        authType = preset.authType,
-        baseUrl = preset.baseUrl,
-        popularityRank = preset.popularityRank,
-        enabledRoutes = preset.routes,
-        billingProbeType = preset.probe,
-    )
+    fun newAccount(preset: ProviderPreset, title: String): Account {
+        // 订阅通道的协议与端点由 Channel 常量决定，预设里不写 baseUrl/routes。
+        val channel = Channel.of(preset.id)
+        val routes = channel?.nativeRoutes ?: preset.routes
+        return Account(
+            id = UUID.randomUUID().toString(),
+            presetId = preset.id,
+            title = title,
+            category = preset.category,
+            authType = preset.authType,
+            baseUrl = preset.baseUrl,
+            popularityRank = preset.popularityRank,
+            enabledRoutes = routes,
+            upstreamRoutes = if (channel != null) routes else emptySet(),
+            billingProbeType = preset.probe,
+        )
+    }
 
     fun setCategory(category: Category?) = selection.update { it.copy(categoryFilter = category) }
     fun setProvider(id: String?) = selection.update { it.copy(providerFilter = id) }
@@ -496,6 +510,147 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         }
     }
 
+    // ---------------------------------------------------------- 订阅通道登录
+
+    /**
+     * 发起一次订阅通道登录。
+     *
+     * 三种流程的第一步不同，但都写进 [AccountHubUiState.channelSignIn]，界面按类型渲染。
+     */
+    fun startChannelSignIn(id: String) = operation("无法发起登录，请检查网络") {
+        val account = app.repository.find(id) ?: return@operation
+        val channel = Channel.of(account.presetId) ?: return@operation
+        selection.update { it.copy(channelSignIn = it.channelSignIn - id) }
+        val step = withContext(Dispatchers.IO) { app.channelSignIn.begin(channel) }
+        selection.update { it.copy(channelSignIn = it.channelSignIn + (id to step)) }
+        when (step) {
+            is ChannelSignIn.AwaitingDevice -> pollChannelDevice(id, channel, step.challenge)
+            is ChannelSignIn.AwaitingPoll -> pollChannelPkce(id, channel, step)
+            else -> Unit
+        }
+    }
+
+    /** 轮询式 PKCE（Qoder）：用户在网页授权，这边等 token 落地。 */
+    private fun pollChannelPkce(id: String, channel: Channel, step: ChannelSignIn.AwaitingPoll) {
+        viewModelScope.launch {
+            try {
+                val tokens = app.channelAuth.pollPkceToken(channel, step.verifier, step.nonce)
+                persistChannelTokens(id, channel, tokens)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val reason = error.message?.takeIf(String::isNotBlank) ?: "登录失败"
+                selection.update { it.copy(channelSignIn = it.channelSignIn + (id to ChannelSignIn.Failed(reason))) }
+            }
+        }
+    }
+
+    /** 设备码轮询在后台跑，成功即写库。 */
+    private fun pollChannelDevice(id: String, channel: Channel, challenge: DeviceCodeChallenge) {
+        viewModelScope.launch {
+            try {
+                val tokens = app.channelAuth.pollDeviceToken(channel, challenge)
+                persistChannelTokens(id, channel, tokens)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val reason = error.message?.takeIf(String::isNotBlank) ?: "登录失败"
+                selection.update { it.copy(channelSignIn = it.channelSignIn + (id to ChannelSignIn.Failed(reason))) }
+            }
+        }
+    }
+
+    /** PKCE：用户粘回回调地址或授权码。 */
+    fun submitChannelCode(id: String, raw: String) = operation("授权码兑换失败，请重新发起登录") {
+        val pending = selection.value.channelSignIn[id] as? ChannelSignIn.AwaitingCode ?: return@operation
+        val account = app.repository.find(id) ?: return@operation
+        val channel = Channel.of(account.presetId) ?: return@operation
+        val tokens = withContext(Dispatchers.IO) {
+            app.channelSignIn.finishPkce(channel, pending, raw)
+        }
+        persistChannelTokens(id, channel, tokens)
+    }
+
+    /** 手填 token 的通道。 */
+    fun submitChannelToken(id: String, token: String, region: String?) = operation("Token 保存失败") {
+        val account = app.repository.find(id) ?: return@operation
+        val channel = Channel.of(account.presetId) ?: return@operation
+        val existing = app.repository.credentials(id) ?: Credentials()
+        val next = app.channelSignIn.manualCredentials(token, region).let { manual ->
+            existing.copy(
+                channelAccessToken = manual.channelAccessToken ?: existing.channelAccessToken,
+                channelRegion = region ?: existing.channelRegion,
+            )
+        }
+        if (next.channelAccessToken.isNullOrBlank()) throw IllegalArgumentException("Token 不能为空")
+        app.repository.save(account, next)
+        selection.update {
+            it.copy(channelSignIn = it.channelSignIn + (id to ChannelSignIn.Done(null)))
+        }
+        // 填完立刻验一次，失败就把原因摊给用户，免得以为存上了。
+        verifyChannel(id, channel)
+    }
+
+    /** 切换国内 / 国际区。 */
+    fun setChannelRegion(id: String, region: String?) = operation("无法保存区域") {
+        val account = app.repository.find(id) ?: return@operation
+        val existing = app.repository.credentials(id) ?: Credentials()
+        app.repository.save(account, existing.copy(channelRegion = region))
+        selection.update {
+            it.copy(channelRegions = if (region == null) it.channelRegions - id else it.channelRegions + (id to region))
+        }
+    }
+
+    fun cancelChannelSignIn(id: String) {
+        selection.update { it.copy(channelSignIn = it.channelSignIn - id) }
+    }
+
+    /** 把换到的 token 写库，然后跑一次连通性检查。 */
+    private suspend fun persistChannelTokens(id: String, channel: Channel, tokens: ChannelTokens) {
+        val account = app.repository.find(id) ?: return
+        val existing = app.repository.credentials(id) ?: Credentials()
+        val saved = app.channelSignIn.normalize(channel, tokens)
+        val merged = existing.copy(
+            channelAccessToken = saved.accessToken,
+            channelRefreshToken = saved.refreshToken ?: existing.channelRefreshToken,
+            channelExpiresAt = saved.expiresAtEpochMs,
+        )
+        app.repository.save(account, merged)
+        selection.update {
+            it.copy(channelSignIn = it.channelSignIn + (id to ChannelSignIn.Done(saved.expiresAtEpochMs)))
+        }
+        verifyChannel(id, channel)
+    }
+
+    /** 用一次最小请求确认 token 真能用；错误写进 probeErrors。 */
+    private fun verifyChannel(id: String, channel: Channel, model: String? = null) {
+        viewModelScope.launch {
+            try {
+                val stored = app.repository.findWithCredentials(id)
+                val credentials = stored?.second
+                val target = model ?: stored?.first?.modelAliases?.values?.firstOrNull() ?: DEFAULT_PROBE_MODEL
+                if (credentials == null || credentials.channelAccessToken.isNullOrBlank()) return@launch
+                val reason = withContext(Dispatchers.IO) {
+                    app.channelUpstream.probe(channel, id, credentials, target)
+                }
+                selection.update {
+                    it.copy(
+                        probeErrors = if (reason.isNullOrBlank()) {
+                            it.probeErrors - id
+                        } else {
+                            it.probeErrors + (id to reason)
+                        },
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val reason = error.message?.takeIf(String::isNotBlank) ?: "连通性检查失败"
+                selection.update { it.copy(probeErrors = it.probeErrors + (id to reason)) }
+            }
+        }
+    }
+
     private fun operation(message: String, block: suspend () -> Unit): Job = viewModelScope.launch {
         try {
             block()
@@ -507,6 +662,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     }
 
     companion object {
+        private const val DEFAULT_PROBE_MODEL = "gpt-4o-mini"
+
         internal fun factory(app: AccountHubApplication) =
             viewModelFactory { initializer { AccountHubViewModel(app) } }
     }

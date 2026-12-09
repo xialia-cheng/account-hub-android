@@ -10,6 +10,9 @@ import com.accounthub.app.data.repository.RoomAccountRepository
 import com.accounthub.app.domain.adapter.AuthAdapter
 import com.accounthub.app.domain.adapter.MailAdapter
 import com.accounthub.app.domain.adapter.QuotaProbeAdapter
+import com.accounthub.app.domain.channel.ChannelAuth
+import com.accounthub.app.domain.channel.ChannelSignInFlow
+import com.accounthub.app.domain.channel.ChannelUpstream
 import com.accounthub.app.domain.estimator.ModelsDevCatalog
 import com.accounthub.app.domain.estimator.QuotaService
 import com.accounthub.app.gateway.RelayServer
@@ -38,6 +41,14 @@ internal class AccountHubApplication : Application() {
     val relay by lazy { RelayServer(repository, http) }
     val auth by lazy { AuthAdapter(this, repository) }
     val mail by lazy { MailAdapter() }
+
+    /** 订阅通道（CLIProxyAPI 反代）的 OAuth 与登录编排。 */
+    private val channelHttp by lazy {
+        http.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
+    }
+    val channelAuth by lazy { ChannelAuth(channelHttp) }
+    val channelSignIn by lazy { ChannelSignInFlow(channelAuth) }
+    val channelUpstream by lazy { ChannelUpstream(channelAuth) }
 
     private fun readAsset(filename: String) = assets.open(filename).bufferedReader().use { it.readText() }
 }

@@ -523,11 +523,35 @@
     "probe": "local"
   },
   {
+    "id": "kimi-code",
+    "name": "Kimi Code",
+    "category": "ai_code",
+    "authType": "web_totp",
+    "popularityRank": 47,
+    "consoleUrl": "https://auth.kimi.com/",
+    "routes": [
+      "CHAT"
+    ],
+    "probe": "local",
+    "tiers": [
+      "Starter",
+      "Pro"
+    ],
+    "quotas": [
+      {
+        "id": "kimi-month",
+        "label": "Kimi Code · 月度额度",
+        "periodMs": 2592000000,
+        "tone": "primary"
+      }
+    ]
+  },
+  {
     "id": "zhipu",
     "name": "智谱开放平台",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 47,
+    "popularityRank": 48,
     "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
     "routes": [
       "CHAT"
@@ -539,7 +563,7 @@
     "name": "MiniMax API",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 48,
+    "popularityRank": 49,
     "baseUrl": "",
     "routes": [],
     "probe": "local"
@@ -549,7 +573,7 @@
     "name": "阶跃星辰",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 49,
+    "popularityRank": 50,
     "baseUrl": "",
     "routes": [],
     "probe": "local"
@@ -559,7 +583,7 @@
     "name": "零一万物",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 50,
+    "popularityRank": 51,
     "baseUrl": "",
     "routes": [],
     "probe": "local"
@@ -569,7 +593,7 @@
     "name": "百川",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 51,
+    "popularityRank": 52,
     "baseUrl": "",
     "routes": [],
     "probe": "local"
@@ -579,7 +603,7 @@
     "name": "讯飞星火",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 52,
+    "popularityRank": 53,
     "baseUrl": "",
     "routes": [],
     "probe": "local"
@@ -589,7 +613,7 @@
     "name": "OpenRouter",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 53,
+    "popularityRank": 54,
     "baseUrl": "https://openrouter.ai/api/v1",
     "routes": [
       "CHAT"
@@ -601,7 +625,7 @@
     "name": "魔搭社区",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 54,
+    "popularityRank": 55,
     "baseUrl": "https://api-inference.modelscope.cn/v1",
     "routes": [
       "CHAT"
@@ -613,7 +637,7 @@
     "name": "Groq",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 55,
+    "popularityRank": 56,
     "baseUrl": "https://api.groq.com/openai/v1",
     "routes": [
       "CHAT"
@@ -625,7 +649,7 @@
     "name": "Together AI",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 56,
+    "popularityRank": 57,
     "baseUrl": "https://api.together.xyz/v1",
     "routes": [
       "CHAT"
@@ -637,7 +661,7 @@
     "name": "Fireworks AI",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 57,
+    "popularityRank": 58,
     "baseUrl": "https://api.fireworks.ai/inference/v1",
     "routes": [
       "CHAT"
@@ -649,7 +673,7 @@
     "name": "NanoGPT",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 58,
+    "popularityRank": 59,
     "baseUrl": "https://api.nano-gpt.com/api/v1",
     "routes": [
       "CHAT"
@@ -661,7 +685,7 @@
     "name": "硅基流动",
     "category": "api",
     "authType": "api_key",
-    "popularityRank": 59,
+    "popularityRank": 60,
     "baseUrl": "https://api.siliconflow.cn/v1",
     "routes": [
       "CHAT"
@@ -673,7 +697,7 @@
     "name": "天翼 AI / 星辰超级智能体",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 60,
+    "popularityRank": 61,
     "consoleUrl": ""
   },
   {
@@ -681,7 +705,7 @@
     "name": "豆包",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 61,
+    "popularityRank": 62,
     "consoleUrl": ""
   },
   {
@@ -689,7 +713,7 @@
     "name": "即梦",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 62,
+    "popularityRank": 63,
     "consoleUrl": ""
   },
   {
@@ -697,7 +721,7 @@
     "name": "可灵",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 63,
+    "popularityRank": 64,
     "consoleUrl": ""
   },
   {
@@ -705,7 +729,7 @@
     "name": "Vidu",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 64,
+    "popularityRank": 65,
     "consoleUrl": ""
   },
   {
@@ -713,7 +737,7 @@
     "name": "Grok",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 65,
+    "popularityRank": 66,
     "consoleUrl": "https://grok.com/"
   },
   {
@@ -721,7 +745,7 @@
     "name": "Perplexity",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 66,
+    "popularityRank": 67,
     "consoleUrl": "https://www.perplexity.ai/"
   },
   {
@@ -729,7 +753,7 @@
     "name": "Midjourney",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 67,
+    "popularityRank": 68,
     "consoleUrl": ""
   },
   {
@@ -737,7 +761,7 @@
     "name": "Runway",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 68,
+    "popularityRank": 69,
     "consoleUrl": ""
   },
   {
@@ -745,7 +769,7 @@
     "name": "Suno",
     "category": "ai_chat",
     "authType": "web_totp",
-    "popularityRank": 69,
+    "popularityRank": 70,
     "consoleUrl": ""
   },
   {
@@ -753,7 +777,7 @@
     "name": "One API",
     "category": "api",
     "authType": "auto_detect",
-    "popularityRank": 70,
+    "popularityRank": 71,
     "probe": "auto"
   },
   {
@@ -761,7 +785,7 @@
     "name": "New API",
     "category": "api",
     "authType": "auto_detect",
-    "popularityRank": 71,
+    "popularityRank": 72,
     "probe": "auto"
   },
   {
@@ -769,7 +793,7 @@
     "name": "Veloera",
     "category": "api",
     "authType": "auto_detect",
-    "popularityRank": 72,
+    "popularityRank": 73,
     "probe": "auto"
   },
   {
@@ -777,7 +801,7 @@
     "name": "LiteLLM Proxy",
     "category": "api",
     "authType": "auto_detect",
-    "popularityRank": 73,
+    "popularityRank": 74,
     "probe": "auto"
   },
   {
@@ -785,7 +809,7 @@
     "name": "自定义 API",
     "category": "api",
     "authType": "auto_detect",
-    "popularityRank": 74,
+    "popularityRank": 75,
     "probe": "auto"
   }
 ]
