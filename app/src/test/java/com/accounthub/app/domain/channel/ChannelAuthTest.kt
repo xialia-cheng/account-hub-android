@@ -92,6 +92,35 @@ class ChannelAuthTest {
         assertNull(valid.probe(Channel.KIMI, "account", credentials, "test-model"))
     }
 
+    @Test
+    fun modelDiscoveryUsesRoutingKeysAndKeepsEmptyListsEmpty() = runBlocking {
+        val credentials = Credentials(channelAccessToken = "test-token")
+        val qoder = ChannelUpstream(
+            authWithResponses(
+                200 to """{"data":{"models":[{"modelKey":"real-model","id":"display-only"},{"model_key":"real-model"}]}}""",
+            ),
+        )
+        assertEquals(listOf("real-model"), qoder.discoverModels(Channel.QODER, "account", credentials))
+        val trae = ChannelUpstream(authWithResponses(200 to """{"data":[]}"""))
+        assertTrue(trae.discoverModels(Channel.TRAE, "account", credentials).isEmpty())
+    }
+
+    @Test
+    fun modelDiscoveryRejectsHttpErrorsAndUnknownResponseShapes() {
+        val credentials = Credentials(channelAccessToken = "test-token")
+        val errors = listOf(
+            403 to """{"data":[{"id":"unusable"}]}""",
+            200 to """{"data":[{"label":"Display name only"}]}""",
+            200 to """{"success":false,"data":[{"id":"unusable"}]}""",
+        )
+        for (response in errors) {
+            val upstream = ChannelUpstream(authWithResponses(response))
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking { upstream.discoverModels(Channel.QODER, "account", credentials) }
+            }
+        }
+    }
+
     private fun authWithResponses(vararg responses: Pair<Int, String>): ChannelAuth {
         val queue = ArrayDeque(responses.toList())
         return ChannelAuth(

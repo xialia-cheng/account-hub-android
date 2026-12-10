@@ -8,6 +8,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -51,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,6 +68,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.data.preset.ProviderPreset
+import com.accounthub.app.domain.adapter.QuotaProbeResult
 import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
@@ -91,6 +96,7 @@ fun AccountEditorSheet(
     onNewAccount: (ProviderPreset, String) -> Account,
     onSaveAndVerify: suspend (Account, Credentials?) -> Result<Unit>,
     onAutoProbe: (String) -> Unit,
+    onDiscoverApiModels: suspend (Account, String?) -> QuotaProbeResult,
     onOpenUrl: (String) -> Unit,
     /**
      * 订阅通道（CLIProxyAPI 反代）登录状态。
@@ -101,6 +107,8 @@ fun AccountEditorSheet(
     channelSignIn: Map<String, com.accounthub.app.domain.channel.ChannelSignIn> = emptyMap(),
     channelSignedInIds: Set<String> = emptySet(),
     channelRegions: Map<String, String> = emptyMap(),
+    modelResults: Map<String, QuotaProbeResult> = emptyMap(),
+    modelErrors: Map<String, String> = emptyMap(),
     onChannelStart: (String) -> Unit = {},
     onChannelVerify: (String) -> Unit = {},
     onChannelCode: (String, String) -> Unit = { _, _ -> },
@@ -123,6 +131,7 @@ fun AccountEditorSheet(
     var presetCategory by remember { mutableStateOf<Category?>(null) }
     var selectedAuthType by remember(editingAccount) { mutableStateOf(editingAccount?.authType) }
     var saving by remember { mutableStateOf(false) }
+    var selectedRelayModel by remember(editingAccount, selectedPreset) { mutableStateOf<String?>(null) }
     var showAdvanced by remember(editingAccount) {
         mutableStateOf(
             editingAccount != null && (
@@ -260,6 +269,36 @@ fun AccountEditorSheet(
         onDismiss()
     }
     val activeAccountId = editingAccount?.id ?: draftAccount?.id
+
+    fun selectRelayModel(rawModel: String, nativeRoutes: Set<RelayRoute>) {
+        val model = rawModel.trim()
+        if (model.isEmpty() || model.length > 256 || model.any(Char::isISOControl)) {
+            validationError = "请填写有效的模型 ID"
+            return
+        }
+        val aliases = modelAliasesText.lineSequence()
+            .filter { '=' in it }
+            .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
+        val alias = aliases.entries.firstOrNull { it.value == model && it.key.isNotBlank() }?.key ?: run {
+            val preferred = model.takeUnless { '=' in it } ?: "model"
+            val unique = if (preferred !in aliases) {
+                preferred
+            } else {
+                generateSequence(2) { it + 1 }.map { number ->
+                    val suffix = "-$number"
+                    preferred.take(256 - suffix.length) + suffix
+                }.first { it !in aliases }
+            }
+            modelAliasesText = listOf(modelAliasesText.trim(), "$unique=$model")
+                .filter(String::isNotBlank).joinToString("\n")
+            unique
+        }
+        relayEnabled = true
+        if (upstreamRoutes.isEmpty()) upstreamRoutes = nativeRoutes.ifEmpty { setOf(RelayRoute.CHAT) }
+        enabledRoutes = enabledRoutes + RelayRoute.CHAT
+        validationError = null
+        selectedRelayModel = alias
+    }
 
     val isPresetPicker = !isEditing && selectedPreset == null
 
@@ -553,7 +592,6 @@ fun AccountEditorSheet(
                                             onSuccess = {
                                                 saving = false
                                                 validationError = null
-                                                pendingChannelRegion?.let { region -> onChannelRegion(draft.id, region) }
                                                 onChannelStart(draft.id)
                                             },
                                             onFailure = { err ->
@@ -574,6 +612,22 @@ fun AccountEditorSheet(
                         onOpenUrl = onOpenUrl,
                         onCancel = { activeAccountId?.let(onChannelCancel) },
                     )
+                    val channelAccountId = activeAccountId
+                    if (channelAccountId != null && channelAccountId in channelSignedInIds) {
+                        val result = modelResults[channelAccountId]
+                        val refresh: (() -> Unit)? = if (channel.upstream.modelsPath != null) {
+                            { onAutoProbe(channelAccountId) }
+                        } else {
+                            null
+                        }
+                        AccountModelPicker(
+                            result = result,
+                            error = modelErrors[channelAccountId],
+                            selected = selectedRelayModel,
+                            onRefresh = refresh,
+                            onSelect = { model -> selectRelayModel(model, channel.nativeRoutes) },
+                        )
+                    }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 }
 
@@ -804,7 +858,38 @@ fun AccountEditorSheet(
                                 visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            if (!isEditing && baseUrl.isNotBlank() && apiKey.isNotBlank()) {
+                            if (activePreset != null) {
+                                val sourceAccount = remember(activePreset.id, editingAccount) {
+                                    editingAccount ?: onNewAccount(activePreset, activePreset.name)
+                                }
+                                val probeAccount = sourceAccount.copy(
+                                    baseUrl = baseUrl.trim(),
+                                    enabledRoutes = enabledRoutes,
+                                    upstreamRoutes = upstreamRoutes,
+                                )
+                                val enteredKey = apiKey.trim().ifBlank { null }
+                                val storedAddress = editingAccount?.baseUrl?.trim()?.trimEnd('/')
+                                val canReadModels = probeAccount.baseUrl.isNotBlank() &&
+                                    (enteredKey != null || (storedAddress != null && storedAddress == probeAccount.baseUrl.trimEnd('/')))
+                                key(activePreset.id, probeAccount.baseUrl, enteredKey) {
+                                    ApiAccountModelPicker(
+                                        savedResult = if (enteredKey == null && storedAddress == probeAccount.baseUrl.trimEnd('/')) {
+                                            activeAccountId?.let(modelResults::get)
+                                        } else {
+                                            null
+                                        },
+                                        selected = selectedRelayModel,
+                                        canReadModels = canReadModels,
+                                        onRead = { onDiscoverApiModels(probeAccount, enteredKey) },
+                                        onSelect = { model, result ->
+                                            val native = result?.routeEvidence?.keys?.singleOrNull()?.let(::setOf)
+                                                ?: activePreset.routes.ifEmpty { enabledRoutes }
+                                            selectRelayModel(model, native)
+                                        },
+                                    )
+                                }
+                            }
+                            if (baseUrl.isNotBlank() && apiKey.isNotBlank()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1288,8 +1373,8 @@ fun AccountEditorSheet(
                             } else {
                                 null
                             }
-                            val shouldAutoProbe = !isEditing &&
-                                autoProbeOnSave &&
+                            val shouldAutoProbe = autoProbeOnSave &&
+                                channel == null &&
                                 isApiAccount &&
                                 trimmedBaseUrl.isNotEmpty() &&
                                 !scopedApiKey.isNullOrBlank()
@@ -1325,6 +1410,106 @@ fun AccountEditorSheet(
             }
         }
     }
+}
+
+@Composable
+private fun ApiAccountModelPicker(
+    savedResult: QuotaProbeResult?,
+    selected: String?,
+    canReadModels: Boolean,
+    onRead: suspend () -> QuotaProbeResult,
+    onSelect: (String, QuotaProbeResult?) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var localResult by remember { mutableStateOf<QuotaProbeResult?>(null) }
+    var fetching by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val result = localResult ?: savedResult
+    AccountModelPicker(
+        result = result,
+        selected = selected,
+        error = error,
+        canRefresh = canReadModels && !fetching,
+        fetching = fetching,
+        onRefresh = {
+            fetching = true
+            error = null
+            scope.launch {
+                try {
+                    localResult = com.accounthub.app.util.runSuspendCatching { onRead() }
+                        .getOrElse { failure ->
+                            error = failure.message ?: "无法读取模型列表"
+                            null
+                        }
+                } finally {
+                    fetching = false
+                }
+            }
+        },
+        onSelect = { onSelect(it, result) },
+    )
+}
+
+@Composable
+private fun AccountModelPicker(
+    result: QuotaProbeResult?,
+    selected: String?,
+    error: String?,
+    canRefresh: Boolean = true,
+    fetching: Boolean = false,
+    onRefresh: (() -> Unit)?,
+    onSelect: (String) -> Unit,
+) {
+    val modelIds = result?.modelIds.orEmpty()
+    var menuOpen by remember { mutableStateOf(false) }
+    var manualId by remember { mutableStateOf("") }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (onRefresh != null) {
+            TextButton(onClick = onRefresh, enabled = canRefresh) {
+                Text(if (fetching) "正在读取…" else "读取模型")
+            }
+        }
+        if (modelIds.isNotEmpty()) {
+            Box {
+                TextButton(onClick = { menuOpen = true }) { Text("选择模型（${modelIds.size}）") }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    modifier = Modifier.heightIn(max = 320.dp),
+                ) {
+                    modelIds.forEach { model ->
+                        DropdownMenuItem(
+                            text = { Text(model) },
+                            onClick = {
+                                onSelect(model)
+                                menuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (modelIds.isEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = manualId,
+                onValueChange = { manualId = it },
+                label = { Text("模型 ID") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { onSelect(manualId) }, enabled = manualId.isNotBlank()) { Text("使用") }
+        }
+    }
+    val detail = when {
+        error != null -> error
+        selected != null -> "已选择 $selected，保存后可用于反代"
+        result != null && modelIds.isEmpty() -> "上游未返回可用模型，可手动填写"
+        onRefresh == null -> "此通道暂未接入模型列表"
+        else -> null
+    }
+    detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
 private fun detectApiKeyHint(key: String): String? {

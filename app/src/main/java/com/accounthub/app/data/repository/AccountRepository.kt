@@ -10,6 +10,7 @@ import com.accounthub.app.data.local.hasAnySecret
 import com.accounthub.app.data.local.mergeCredentials
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.channel.Channel
+import com.accounthub.app.domain.mail.mailboxAddressKey
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.BillingProbe
@@ -99,6 +100,24 @@ internal class RoomAccountRepository(
         accountsDao.find(id)?.let { row ->
             row.toDomain() to decodeCredentials(row.credentialsJson)
         }
+
+    suspend fun mailboxAddresses(): Set<String> = buildSet {
+        accountsDao.mailboxAccounts().forEach { row ->
+            mailboxAddressKey(row.title)?.let(::add)
+            val username = runCatching { decodeCredentials(row.credentialsJson).username }.getOrNull()
+            mailboxAddressKey(username)?.let(::add)
+        }
+    }
+
+    suspend fun insertImportedMailbox(account: Account, credentials: Credentials): Boolean {
+        require(account.category == Category.EMAIL)
+        val address = requireNotNull(mailboxAddressKey(credentials.username))
+        return database.withTransaction {
+            if (address in mailboxAddresses()) return@withTransaction false
+            save(account, credentials)
+            true
+        }
+    }
 
     override suspend fun save(account: Account, credentials: Credentials?) {
         require(account.id.isNotBlank() && account.presetId.isNotBlank() && account.title.isNotBlank())

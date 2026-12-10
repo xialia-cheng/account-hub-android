@@ -64,6 +64,9 @@ internal interface AccountDao {
     @Query("SELECT * FROM accounts WHERE id = :id")
     suspend fun find(id: String): AccountEntity?
 
+    @Query("SELECT * FROM accounts WHERE category = 'EMAIL'")
+    suspend fun mailboxAccounts(): List<AccountEntity>
+
     @Query("SELECT * FROM accounts WHERE relayEnabled = 1 ORDER BY popularityRank, id")
     suspend fun relayAccounts(): List<AccountEntity>
 

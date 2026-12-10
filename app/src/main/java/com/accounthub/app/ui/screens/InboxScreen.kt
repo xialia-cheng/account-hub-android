@@ -103,6 +103,9 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.accounthub.app.data.preset.ProviderPreset
+import com.accounthub.app.domain.adapter.MICROSOFT_IMAP_SCOPE
+import com.accounthub.app.domain.adapter.MICROSOFT_OAUTH_AUTHORIZATION
+import com.accounthub.app.domain.adapter.MICROSOFT_OAUTH_TOKEN
 import com.accounthub.app.domain.adapter.MailDetail
 import com.accounthub.app.domain.adapter.MailHeader
 import com.accounthub.app.domain.adapter.OAuthConfiguration
@@ -156,6 +159,7 @@ fun InboxScreen(
     presetsById: Map<String, ProviderPreset>,
     mailboxStates: Map<String, MailboxUiState>,
     mailDetailState: MailDetailSheetState?,
+    onImportMailboxes: () -> Unit,
     onRefreshMailbox: (String, Boolean) -> Unit,
     onFetchCapacity: (String) -> Unit,
     onOpenMailDetail: (String, MailHeader, Boolean) -> Unit,
@@ -248,6 +252,7 @@ fun InboxScreen(
                     modifier = Modifier.size(40.dp),
                 )
                 Text("尚未添加邮箱账号", style = MaterialTheme.typography.titleMedium)
+                FilledTonalButton(onClick = onImportMailboxes) { Text("批量导入邮箱") }
                 Text(
                     text = "可在账号池添加 Gmail（应用专用密码免谷歌云）、Outlook、QQ、网易 163/126 等邮箱后在此收发。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1533,7 +1538,7 @@ private fun OAuthConfigDialog(
     var authEndpoint by remember(presetId) {
         mutableStateOf(
             if (isOutlook) {
-                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+                MICROSOFT_OAUTH_AUTHORIZATION
             } else {
                 "https://accounts.google.com/o/oauth2/v2/auth"
             },
@@ -1542,7 +1547,7 @@ private fun OAuthConfigDialog(
     var tokenEndpoint by remember(presetId) {
         mutableStateOf(
             if (isOutlook) {
-                "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+                MICROSOFT_OAUTH_TOKEN
             } else {
                 "https://oauth2.googleapis.com/token"
             },
@@ -1551,7 +1556,7 @@ private fun OAuthConfigDialog(
     var scopesText by remember(presetId) {
         mutableStateOf(
             if (isOutlook) {
-                "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
+                "offline_access $MICROSOFT_IMAP_SCOPE https://outlook.office.com/SMTP.Send"
             } else {
                 "https://mail.google.com/"
             },

@@ -156,6 +156,10 @@ internal fun mergeCredentials(existing: Credentials?, incoming: Credentials): Cr
             channelRefreshToken = incoming.channelRefreshToken ?: existing.channelRefreshToken,
             channelExpiresAt = incoming.channelExpiresAt ?: existing.channelExpiresAt,
             channelRegion = incoming.channelRegion ?: existing.channelRegion,
+            importedOutlookSession = incoming.importedOutlookSession ?: existing.importedOutlookSession?.takeIf {
+                (incoming.oauthClientId == null || incoming.oauthClientId == existing.oauthClientId) &&
+                    (incoming.username == null || incoming.username.equals(existing.username, ignoreCase = true))
+            },
         )
     }
 
@@ -166,4 +170,5 @@ internal fun Credentials.hasAnySecret(): Boolean =
         !oauthState.isNullOrBlank() ||
         !totpSecret.isNullOrBlank() ||
         !channelAccessToken.isNullOrBlank() ||
-        !channelRefreshToken.isNullOrBlank()
+        !channelRefreshToken.isNullOrBlank() ||
+        importedOutlookSession != null

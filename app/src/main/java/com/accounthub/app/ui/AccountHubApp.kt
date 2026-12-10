@@ -60,6 +60,7 @@ import com.accounthub.app.ui.screens.AccountEditorSheet
 import com.accounthub.app.ui.screens.AccountsScreen
 import com.accounthub.app.ui.screens.BalanceEstimateDialog
 import com.accounthub.app.ui.screens.InboxScreen
+import com.accounthub.app.ui.screens.MailboxImportSheet
 import com.accounthub.app.ui.screens.ManualQuotaDialog
 import com.accounthub.app.ui.screens.RelayScreen
 import com.accounthub.app.ui.screens.SettingsScreen
@@ -98,6 +99,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     var destination by rememberSaveable { mutableStateOf(HubDestination.ACCOUNTS) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
 
+    var showMailboxImport by remember { mutableStateOf(false) }
     var showEditor by remember { mutableStateOf(false) }
     var showAllGuidesDialog by remember { mutableStateOf(false) }
     var selectedInboxAccountId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -324,16 +326,37 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 }
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
-                        id = "mail_add",
-                        label = "添加邮箱账号",
+                        id = "mail_import",
+                        label = "批量导入邮箱",
                         icon = Icons.Rounded.Add,
                         dividerBefore = emailAccounts.isNotEmpty(),
+                        onClick = { showMailboxImport = true },
+                    ),
+                )
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "mail_add",
+                        label = "手动添加邮箱",
+                        icon = Icons.Rounded.Add,
                         onClick = {
                             editingAccount = null
                             showEditor = true
                         },
                     ),
                 )
+                if (activeInboxAccount != null) {
+                    add(
+                        com.accounthub.app.ui.components.TopMenuEntry(
+                            id = "mail_edit",
+                            label = "编辑当前邮箱授权",
+                            icon = Icons.Rounded.MailOutline,
+                            onClick = {
+                                editingAccount = activeInboxAccount
+                                showEditor = true
+                            },
+                        ),
+                    )
+                }
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
                         id = "mail_guide",
@@ -525,6 +548,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             presetsById = presetsById,
                             mailboxStates = mailboxStates,
                             mailDetailState = mailDetailState,
+                            onImportMailboxes = { showMailboxImport = true },
                             onRefreshMailbox = hub::refreshMailbox,
                             onFetchCapacity = hub::fetchMailCapacity,
                             onOpenMailDetail = hub::openMailDetail,
@@ -635,17 +659,53 @@ fun AccountHubApp(hub: AccountHubViewModel) {
             )
         }
 
+        if (showMailboxImport) {
+            MailboxImportSheet(
+                onPreview = hub::previewMailboxImport,
+                onImport = hub::importMailbox,
+                onOpenInbox = { account ->
+                    selectedInboxAccountId = account.id
+                    showMailboxImport = false
+                },
+                onSetAuthorization = { account, needsClientId ->
+                    selectedInboxAccountId = account.id
+                    showMailboxImport = false
+                    if (account.authType != com.accounthub.app.domain.model.AuthType.OAUTH2 || needsClientId) {
+                        editingAccount = account
+                        showEditor = true
+                    }
+                },
+                onManualAdd = {
+                    showMailboxImport = false
+                    editingAccount = null
+                    showEditor = true
+                },
+                onDismiss = { showMailboxImport = false },
+            )
+        }
+
         if (showEditor) {
             AccountEditorSheet(
                 editingAccount = editingAccount,
                 presets = hub.presets,
                 onNewAccount = hub::newAccount,
-                onSaveAndVerify = hub::saveAndVerify,
+                onSaveAndVerify = { account, credentials ->
+                    hub.saveAndVerify(account, credentials).onSuccess {
+                        if (destination == HubDestination.INBOX && credentials?.password != null &&
+                            account.category == com.accounthub.app.domain.model.Category.EMAIL
+                        ) {
+                            hub.refreshMailbox(account.id, fullReload = true)
+                        }
+                    }
+                },
                 onAutoProbe = { id -> hub.probe(id, discoverModels = true) },
+                onDiscoverApiModels = hub::discoverApiModels,
                 onOpenUrl = ::openConsole,
                 channelSignIn = state.channelSignIn,
                 channelSignedInIds = state.credentialPresence.filterValues { it }.keys,
                 channelRegions = state.channelRegions,
+                modelResults = state.quotaResults,
+                modelErrors = state.probeErrors,
                 onChannelStart = hub::startChannelSignIn,
                 onChannelVerify = hub::verifySavedChannel,
                 onChannelCode = hub::submitChannelCode,

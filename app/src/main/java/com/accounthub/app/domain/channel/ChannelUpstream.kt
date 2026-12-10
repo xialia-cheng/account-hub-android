@@ -4,9 +4,13 @@ import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.RelayRoute
 import com.accounthub.app.gateway.SseReader
+import com.accounthub.app.util.awaitResponse
 import com.accounthub.app.util.isValidHeaderSecret
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -21,6 +25,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * 把「网关入站的 OpenAI 请求」改写成各订阅通道官方客户端真正发出的那个请求。
@@ -453,7 +458,56 @@ class ChannelUpstream(
 
     private val http: okhttp3.OkHttpClient = auth.client
 
-    /** Trae 的模型列表端点，供模型发现使用。 */
+    private val modelHttp = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun discoverModels(channel: Channel, accountId: String, credentials: Credentials): List<String> {
+        check(channel.upstream.modelsPath != null) { "此通道未提供模型列表，请手动设置模型" }
+        val request = modelsRequest(channel, accountId, credentials) ?: error("请先登录此通道")
+        return withContext(Dispatchers.IO) {
+            modelHttp.newCall(request).awaitResponse().use { response ->
+                check(response.isSuccessful) { "无法获取模型列表（HTTP ${response.code}）" }
+                val source = response.body?.source() ?: error("上游未返回模型列表")
+                check(!source.request(1024 * 1024L + 1)) { "模型列表超过大小限制" }
+                val json = runCatching { appJson.parseToJsonElement(source.readUtf8()) }.getOrNull()
+                    ?: error("无法读取模型列表")
+                parseModels(json)
+            }
+        }
+    }
+
+    private fun parseModels(json: JsonElement): List<String> {
+        val response = json as? JsonObject
+        check(response?.get("success") != JsonPrimitive(false) && response?.get("error") in listOf(null, JsonNull)) {
+            "上游拒绝了模型列表请求"
+        }
+        val data = response?.get("data")
+        val entries = json as? JsonArray ?: data as? JsonArray
+            ?: (data as? JsonObject)?.modelArray() ?: response?.modelArray()
+            ?: error("上游返回的模型列表格式不受支持")
+        val keys = listOf("modelKey", "model_key", "key", "modelId", "model_id", "id")
+        val models = entries.mapNotNull { entry ->
+            val id = when (entry) {
+                is JsonPrimitive -> entry.takeIf { it.isString }?.content
+                is JsonObject -> keys.firstNotNullOfOrNull { key ->
+                    (entry[key] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+                }
+
+                else -> null
+            }
+            id?.trim()?.takeIf { it.isNotEmpty() && it.length <= 256 && it.none(Char::isISOControl) }
+        }.distinct()
+        check(entries.isEmpty() || models.isNotEmpty()) { "上游列表中没有可识别的模型 ID" }
+        return models
+    }
+
+    private fun JsonObject.modelArray(): JsonArray? =
+        listOf("models", "modelList", "model_list", "list").firstNotNullOfOrNull { get(it) as? JsonArray }
+
+    /** 订阅通道的模型列表请求。 */
     fun modelsRequest(channel: Channel, accountId: String, credentials: Credentials): Request? {
         val path = channel.upstream.modelsPath ?: return null
         val token = credentials.channelAccessToken?.takeIf(String::isNotBlank) ?: return null

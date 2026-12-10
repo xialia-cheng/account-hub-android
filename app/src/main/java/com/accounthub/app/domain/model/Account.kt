@@ -123,8 +123,18 @@ data class Credentials(
     val channelExpiresAt: Long? = null,
     /** 通道地域：null/cn 为默认区，intl 为国际区。 */
     val channelRegion: String? = null,
+    val importedOutlookSession: ImportedOutlookSession? = null,
 ) {
     override fun toString(): String = "Credentials([redacted])"
+}
+
+@Serializable
+data class ImportedOutlookSession(
+    val refreshToken: String,
+    val accessToken: String,
+    val expiresAt: Long?,
+) {
+    override fun toString(): String = "ImportedOutlookSession([redacted])"
 }
 
 @Serializable

@@ -378,13 +378,17 @@ private fun AccountCard(
     val providerName = preset?.name ?: account.presetId
     val isEmailAccount = account.category == Category.EMAIL
     val canLiveProbe = !isEmailAccount && account.billingProbeType != BillingProbe.LOCAL && account.baseUrl.isNotBlank()
-    val canDiscoverModels = account.baseUrl.isNotBlank() &&
-        account.category in setOf(Category.API, Category.AI_CODE, Category.AI_CHAT)
+    val channel = com.accounthub.app.domain.channel.Channel.of(account.presetId)
+    val canDiscoverModels = if (channel != null) {
+        channel.upstream.modelsPath != null && hasCredentials
+    } else {
+        account.baseUrl.isNotBlank() && account.category in setOf(Category.API, Category.AI_CODE, Category.AI_CHAT)
+    }
     val supportsManualQuota = !isEmailAccount && (
         account.billingProbeType == BillingProbe.LOCAL ||
             !preset?.quotas.isNullOrEmpty()
         )
-    val isChannelAccount = com.accounthub.app.domain.channel.Channel.of(account.presetId) != null
+    val isChannelAccount = channel != null
     val needsCredentials = !hasCredentials && (
         isChannelAccount ||
             account.authType in setOf(
@@ -629,7 +633,7 @@ private fun AccountCard(
             val preview = probeResult.modelIds.take(4).joinToString("、")
             val suffix = if (probeResult.modelIds.size > 4) " 等 ${probeResult.modelIds.size} 个模型" else ""
             Text(
-                text = "已发现模型：$preview$suffix",
+                text = if (preview.isEmpty()) "上游未返回可用模型" else "已发现模型：$preview$suffix",
                 style = MaterialTheme.typography.bodySmall.tabularNumbers,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -737,7 +741,7 @@ private fun AccountCard(
                 AssistChip(
                     onClick = { onProbe(true) },
                     enabled = !isProbing,
-                    label = { Text("探测模型/协议") },
+                    label = { Text(if (channel != null) "刷新模型" else "探测模型/协议") },
                     leadingIcon = {
                         Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
                     },
