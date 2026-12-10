@@ -715,6 +715,7 @@ private fun formatMegabytes(bytes: Long): String {
     return String.format(Locale.US, "%.2f MB", mb)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AllImportGuidesDialog(
     onCopyText: (String, String) -> Unit,
@@ -732,7 +733,10 @@ fun AllImportGuidesDialog(
         title = { Text("教程与排错") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     FilterChip(
                         selected = !showingErrors,
                         onClick = { showingErrors = false },
@@ -755,6 +759,7 @@ fun AllImportGuidesDialog(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clickable { expandedTitle = guide.title.takeUnless { expanded } }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,

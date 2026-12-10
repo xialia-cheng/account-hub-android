@@ -3,8 +3,10 @@ package com.accounthub.app
 import android.accessibilityservice.AccessibilityService
 import android.app.UiAutomation
 import android.graphics.Rect
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -104,6 +106,72 @@ class CompactUiSmokeTest {
     }
 
     @Test
+    fun accountEditorKeepsSaveAboveTheKeyboard() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as AccountHubApplication
+        val automation = instrumentation.uiAutomation
+        val original = runBlocking { app.preferences.values.first() }
+        val mailbox = Account(
+            id = UUID.randomUUID().toString(),
+            presetId = "gmail",
+            title = "layout-fixture@example.test",
+            category = Category.EMAIL,
+            authType = AuthType.IMAP_APP_PASSWORD,
+        )
+        val keyboardSetting = "show_ime_with_hard_keyboard"
+        val originalKeyboard = automation.shellText("settings get secure $keyboardSetting")
+        val service = automation.serviceInfo
+        val originalFlags = service.flags
+        try {
+            automation.shellText("settings put secure $keyboardSetting 1")
+            service.flags = originalFlags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = service
+            runBlocking {
+                app.repository.save(mailbox)
+                app.preferences.setFontScale(FontScale.LARGE)
+            }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                automation.tapUi("账号更多操作")
+                automation.tapUi("编辑账号")
+                automation.tapUi("邮箱地址 *")
+                val keyboard = automation.awaitKeyboard()
+                val save = automation.bounds("保存修改", clickable = true)
+                assertTrue("Save must remain above the keyboard", save.bottom <= keyboard.top + 1)
+                automation.captureFixture(app, "account-editor-ime.png")
+            }
+        } finally {
+            service.flags = originalFlags
+            automation.serviceInfo = service
+            if (originalKeyboard.matches(Regex("[01]"))) {
+                automation.shellText("settings put secure $keyboardSetting $originalKeyboard")
+            } else {
+                automation.shellText("settings delete secure $keyboardSetting")
+            }
+            runBlocking {
+                app.repository.delete(mailbox.id)
+                app.preferences.setFontScale(original.fontScale)
+            }
+        }
+    }
+
+    private fun UiAutomation.shellText(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(executeShellCommand(command)).bufferedReader().use { it.readText().trim() }
+
+    private fun UiAutomation.awaitKeyboard(): Rect {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        do {
+            val keyboard = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            if (keyboard != null) {
+                val bounds = Rect()
+                keyboard.getBoundsInScreen(bounds)
+                if (!bounds.isEmpty) return bounds
+            }
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("The account editor did not open the soft keyboard")
+    }
+
+    @Test
     fun inboxAndDisclosureGeometryAtPhoneWidths() {
         checkInboxLayout(checkGeometry = true)
     }
@@ -113,8 +181,13 @@ class CompactUiSmokeTest {
         checkInboxLayout(checkGeometry = false)
     }
 
+    @Test
+    fun captureDefaultInboxForComparison() {
+        checkInboxLayout(checkGeometry = false, captureComparison = true)
+    }
+
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    private fun checkInboxLayout(checkGeometry: Boolean) {
+    private fun checkInboxLayout(checkGeometry: Boolean, captureComparison: Boolean = false) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as AccountHubApplication
         val emptyMailbox = Account(
@@ -129,7 +202,7 @@ class CompactUiSmokeTest {
         }
         val providers = app.presets.associateBy { it.id }
         data class LayoutCase(val width: Int, val appFont: FontScale, val systemScale: Float)
-        val fixture = mutableStateOf(LayoutCase(390, FontScale.DEFAULT, 1f))
+        val fixture = mutableStateOf(LayoutCase(if (captureComparison) 360 else 390, FontScale.DEFAULT, 1f))
         val opened = mutableStateOf(false)
         val longSubject = "系统安全通知，包含完整标题和多个收件人，供小屏布局核验。".repeat(4)
         val mail = MailDetail(
@@ -202,7 +275,12 @@ class CompactUiSmokeTest {
                 }
             }
             if (!checkGeometry) {
-                for (id in 1..4) automation.awaitUi("邮件主题 $id")
+                if (captureComparison) {
+                    automation.awaitUi("邮件主题 1")
+                    automation.captureFixture(app, "inbox-360-default.png")
+                } else {
+                    for (id in 1..4) automation.awaitUi("邮件主题 $id")
+                }
                 return
             }
             val sizes = listOf(320, 360, 412)
