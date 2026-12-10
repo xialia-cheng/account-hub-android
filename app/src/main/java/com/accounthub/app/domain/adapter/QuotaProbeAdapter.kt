@@ -6,10 +6,12 @@ import com.accounthub.app.domain.model.BillingProbe
 import com.accounthub.app.domain.model.QuotaSource
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayRoute
+import com.accounthub.app.util.awaitResponse
+import com.accounthub.app.util.isValidHeaderSecret
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +23,7 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.time.Instant
+import java.time.OffsetDateTime
 import kotlin.math.roundToInt
 
 data class MonetaryBalance(val amount: Double, val currency: String)
@@ -42,6 +45,7 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
     suspend fun probe(account: Account, apiKey: String, discoverModels: Boolean = false): QuotaProbeResult = coroutineScope {
         if (account.billingProbeType == BillingProbe.LOCAL && !discoverModels) return@coroutineScope QuotaProbeResult(BillingProbe.LOCAL)
         require(apiKey.isNotBlank())
+        require(isValidHeaderSecret(apiKey)) { "API Key 包含非法字符或换行，请在编辑账号中重新粘贴" }
         val baseUrl = providerBase(account.baseUrl)
         val discovery = if (discoverModels || account.billingProbeType == BillingProbe.AUTO) {
             async { discover(account, baseUrl, apiKey) }
@@ -136,12 +140,11 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
         val request = Request.Builder().url(base.newBuilder().encodedPath(config.path).build()).header("Authorization", "Bearer $key").build()
         val body = json(request) ?: return null
         val remaining = body.atPointer(config.remainingPointer).finiteNumber() ?: return null
-        val windows = config.limitPointer?.let { pointer ->
-            val limit = body.atPointer(pointer).finiteNumber() ?: return null
-            val reset = config.resetAtPointer?.let { body.atPointer(it).epochMilliseconds() }
-            listOf(window("自定义额度", limit, remaining, reset) ?: return null)
-        }.orEmpty()
+        val limit = config.limitPointer?.let { body.atPointer(it).finiteNumber() }
+        val reset = config.resetAtPointer?.let { body.atPointer(it).epochMilliseconds() }
+        val windows = limit?.let { listOfNotNull(window("自定义额度", it, remaining, reset)) }.orEmpty()
         val balances = config.currency?.let { listOf(MonetaryBalance(remaining, it)) }.orEmpty()
+        if (windows.isEmpty() && balances.isEmpty()) return null
         return QuotaProbeResult(BillingProbe.CUSTOM, windows = windows, balances = balances)
     }
 
@@ -194,12 +197,13 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
     }
 
     private suspend fun siliconFlow(root: String, key: String): QuotaProbeResult? {
-        val total = get("$root/user/info", key)?.obj("data")?.number("totalBalance") ?: return null
         val currency = when {
-            root.startsWith("https://api.siliconflow.cn/") -> "CNY"
-            root.startsWith("https://api.siliconflow.com/") || root.startsWith("https://api.ap.siliconflow.com/") -> "USD"
+            root.startsWith("https://api.siliconflow.cn/", ignoreCase = true) -> "CNY"
+            root.startsWith("https://api.siliconflow.com/", ignoreCase = true) ||
+                root.startsWith("https://api.ap.siliconflow.com/", ignoreCase = true) -> "USD"
             else -> return null
         }
+        val total = get("$root/user/info", key)?.obj("data")?.number("totalBalance") ?: return null
         return QuotaProbeResult(BillingProbe.SILICONFLOW, balances = listOf(MonetaryBalance(total, currency)))
     }
 
@@ -213,9 +217,9 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
         runCatching { appJson.parseToJsonElement(source.readUtf8()) as? JsonObject }.getOrNull()
     }
 
-    private suspend fun <T> execute(request: Request, handle: (Response) -> T?): T? = runInterruptible(Dispatchers.IO) {
+    private suspend fun <T> execute(request: Request, handle: (Response) -> T?): T? = withContext(Dispatchers.IO) {
         try {
-            http.newCall(request).execute().use(handle)
+            http.newCall(request).awaitResponse().use(handle)
         } catch (_: IOException) {
             null
         }
@@ -247,7 +251,11 @@ private fun JsonElement?.epochMilliseconds(): Long? {
     if (number != null && number > 0) {
         return if (number < 100_000_000_000) (number * 1000).toLong() else number.toLong()
     }
-    return primitive.takeIf { it.isString }?.content?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    return primitive.takeIf { it.isString }?.content?.let { raw ->
+        runCatching { Instant.parse(raw).toEpochMilli() }
+            .recoverCatching { OffsetDateTime.parse(raw).toInstant().toEpochMilli() }
+            .getOrNull()
+    }
 }
 
 private fun JsonElement.atPointer(path: String): JsonElement? {

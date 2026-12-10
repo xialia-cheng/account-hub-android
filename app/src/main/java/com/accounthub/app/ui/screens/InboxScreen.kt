@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.view.MotionEvent
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -71,6 +73,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,7 +84,6 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,8 +92,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -102,15 +103,14 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.accounthub.app.data.preset.ProviderPreset
-import com.accounthub.app.domain.adapter.MailCapacity
-import com.accounthub.app.domain.adapter.MailCursor
 import com.accounthub.app.domain.adapter.MailDetail
 import com.accounthub.app.domain.adapter.MailHeader
-import com.accounthub.app.domain.adapter.MailPage
 import com.accounthub.app.domain.adapter.OAuthConfiguration
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.Category
+import com.accounthub.app.ui.MailDetailSheetState
+import com.accounthub.app.ui.MailboxUiState
 import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
@@ -122,22 +122,23 @@ import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
+import com.accounthub.app.util.runSuspendCatching
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.ByteArrayInputStream
+import java.net.URLDecoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import android.graphics.Color as AndroidColor
 
-private data class AccountMailboxState(
-    val items: List<MailHeader> = emptyList(),
-    val cursor: MailCursor? = null,
-    val capacities: List<MailCapacity> = emptyList(),
-    val error: String? = null,
-    val loadedOnce: Boolean = false,
-)
-
 private data class ComposeDraft(
+    val accountId: String,
+    val accountTitle: String,
     val recipient: String = "",
     val subject: String = "",
     val body: String = "",
+    val inReplyTo: String? = null,
 )
 
 private enum class MailBodyMode(val label: String) {
@@ -153,15 +154,18 @@ private val EMAIL_ADDRESS_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Z
 fun InboxScreen(
     accounts: List<Account>,
     presetsById: Map<String, ProviderPreset>,
-    onFetchInbox: suspend (String, MailCursor?) -> MailPage,
-    onFetchMailDetail: suspend (String, Long) -> MailDetail,
-    onSetMailSeen: suspend (String, Long, Boolean) -> Unit,
-    onDeleteMail: suspend (String, Long) -> Unit,
-    onFetchCapacity: suspend (String) -> List<MailCapacity>,
-    onSendMail: suspend (String, List<String>, String, String) -> Unit,
+    mailboxStates: Map<String, MailboxUiState>,
+    mailDetailState: MailDetailSheetState?,
+    onRefreshMailbox: (String, Boolean) -> Unit,
+    onFetchCapacity: (String) -> Unit,
+    onOpenMailDetail: (String, MailHeader, Boolean) -> Unit,
+    onCloseMailDetail: () -> Unit,
+    onToggleMailSeen: suspend (String, Long, Boolean) -> Result<Unit>,
+    onDeleteMail: suspend (String, Long) -> Result<Unit>,
+    onSendMail: suspend (String, List<String>, String, String, String?, String?) -> Unit,
     onStartOAuth: (String, OAuthConfiguration) -> Unit,
     onOpenConsole: (String) -> Unit,
-    onCopyText: (String, String) -> Unit,
+    onCopyText: (String, String, Boolean) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
     externalSelectedAccountId: String? = null,
@@ -183,124 +187,41 @@ fun InboxScreen(
         onSelectedAccountChange?.invoke(id)
     }
 
-    val mailboxStates = remember { mutableStateMapOf<String, AccountMailboxState>() }
-    val detailCache = remember { mutableStateMapOf<String, MailDetail>() }
-    var loadingAccountId by remember { mutableStateOf<String?>(null) }
     var composeDraft by remember { mutableStateOf<ComposeDraft?>(null) }
     var showOAuthDialog by remember { mutableStateOf(false) }
 
     var searchQuery by remember(selectedAccountId) { mutableStateOf("") }
     var unreadOnly by remember(selectedAccountId) { mutableStateOf(false) }
 
-    var activeHeader by remember { mutableStateOf<MailHeader?>(null) }
-    var loadingDetail by remember { mutableStateOf(false) }
-    var detailError by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteUid by remember { mutableStateOf<Long?>(null) }
+    var pendingDelete by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
     val selectedAccount = emailAccounts.firstOrNull { it.id == selectedAccountId }
     val selectedPreset = selectedAccount?.let { presetsById[it.presetId] }
-    val currentMailbox = selectedAccountId?.let { mailboxStates[it] } ?: AccountMailboxState()
-    val isLoading = loadingAccountId != null && loadingAccountId == selectedAccountId
+    val currentMailbox = selectedAccountId?.let { mailboxStates[it] } ?: MailboxUiState()
+    val isLoading = currentMailbox.loading
 
     fun refreshSelected(fullReload: Boolean = false) {
         val account = selectedAccount ?: return
         if (selectedPreset?.mail == null) return
-        scope.launch {
-            loadingAccountId = account.id
-            val existing = mailboxStates[account.id] ?: AccountMailboxState()
-            runCatching {
-                onFetchInbox(account.id, if (fullReload) null else existing.cursor)
-            }.onSuccess { page ->
-                val merged = if (fullReload || existing.cursor?.uidValidity != page.cursor.uidValidity) {
-                    page.items
-                } else {
-                    (existing.items + page.items).associateBy(MailHeader::uid).values.toList()
-                }.sortedByDescending(MailHeader::uid)
-                mailboxStates[account.id] = existing.copy(
-                    items = merged,
-                    cursor = page.cursor,
-                    error = null,
-                    loadedOnce = true,
-                )
-            }.onFailure { err ->
-                mailboxStates[account.id] = existing.copy(
-                    error = err.message ?: "拉取邮件失败，请检查授权码或 OAuth 令牌",
-                    loadedOnce = true,
-                )
-            }
-            loadingAccountId = null
-        }
+        onRefreshMailbox(account.id, fullReload)
     }
 
     fun checkCapacity() {
         val account = selectedAccount ?: return
         if (selectedPreset?.mail == null) return
-        scope.launch {
-            loadingAccountId = account.id
-            val existing = mailboxStates[account.id] ?: AccountMailboxState()
-            runCatching { onFetchCapacity(account.id) }
-                .onSuccess { caps ->
-                    mailboxStates[account.id] = existing.copy(capacities = caps, error = null)
-                    if (caps.isEmpty()) {
-                        onNotify("该邮箱服务器未返回 IMAP QUOTA 容量信息")
-                    }
-                }
-                .onFailure { err ->
-                    onNotify(err.message ?: "查询邮箱容量失败")
-                }
-            loadingAccountId = null
-        }
-    }
-
-    fun updateLocalSeen(accountId: String, uid: Long, seen: Boolean) {
-        val existing = mailboxStates[accountId]
-        if (existing != null) {
-            mailboxStates[accountId] = existing.copy(
-                items = existing.items.map { item ->
-                    if (item.uid == uid) item.copy(isUnread = !seen) else item
-                },
-            )
-        }
-        val cacheKey = "${accountId}_$uid"
-        detailCache[cacheKey]?.let { cached ->
-            detailCache[cacheKey] = cached.copy(isUnread = !seen)
-        }
+        onFetchCapacity(account.id)
     }
 
     fun openMailDetail(header: MailHeader, forceReload: Boolean = false) {
         val account = selectedAccount ?: return
-        val cacheKey = "${account.id}_${header.uid}"
-        activeHeader = header
-        detailError = null
-        if (!forceReload && detailCache.containsKey(cacheKey)) {
-            loadingDetail = false
-            return
-        }
-        loadingDetail = true
-        scope.launch {
-            runCatching { onFetchMailDetail(account.id, header.uid) }
-                .onSuccess { detail ->
-                    detailCache[cacheKey] = detail
-                    loadingDetail = false
-                    if (detail.isUnread) {
-                        updateLocalSeen(account.id, header.uid, seen = true)
-                        launch {
-                            runCatching { onSetMailSeen(account.id, header.uid, true) }
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    loadingDetail = false
-                    detailError = err.message ?: "读取邮件正文失败，请重试"
-                }
-        }
+        onOpenMailDetail(account.id, header, forceReload)
     }
 
-    LaunchedEffect(selectedAccount?.id) {
+    LaunchedEffect(selectedAccount?.id, selectedPreset?.mail != null, currentMailbox.loadedOnce) {
         val account = selectedAccount ?: return@LaunchedEffect
         val existing = mailboxStates[account.id]
-        if (selectedPreset?.mail != null && existing?.loadedOnce != true) {
-            refreshSelected(fullReload = false)
+        if (selectedPreset?.mail != null && existing?.loadedOnce != true && existing?.loading != true) {
+            onRefreshMailbox(account.id, false)
         }
     }
 
@@ -468,7 +389,7 @@ fun InboxScreen(
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 )
                                 AssistChip(
-                                    onClick = { composeDraft = ComposeDraft() },
+                                    onClick = { composeDraft = ComposeDraft(accountId = selectedAccount.id, accountTitle = selectedAccount.title) },
                                     label = { Text("写邮件") },
                                     leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                     modifier = Modifier.heightIn(min = 48.dp),
@@ -657,31 +578,47 @@ fun InboxScreen(
         }
     }
 
-    val openedHeader = activeHeader
-    if (openedHeader != null && selectedAccount != null) {
-        val cacheKey = "${selectedAccount.id}_${openedHeader.uid}"
-        val detail = detailCache[cacheKey]
+    mailDetailState?.let { detailState ->
+        val openedHeader = detailState.header
+        val sheetAccountId = detailState.accountId
         MailDetailSheet(
+            accountId = sheetAccountId,
             header = openedHeader,
-            detail = detail,
-            loading = loadingDetail,
-            error = detailError,
-            onRetry = { openMailDetail(openedHeader, forceReload = true) },
+            detail = detailState.detail,
+            loading = detailState.loading,
+            error = detailState.error,
+            onRetry = { onOpenMailDetail(sheetAccountId, openedHeader, true) },
             onCopyText = onCopyText,
             onOpenUrl = onOpenConsole,
             onMailto = { email ->
-                activeHeader = null
-                composeDraft = ComposeDraft(recipient = email)
+                val draftAccount = emailAccounts.firstOrNull { it.id == sheetAccountId } ?: selectedAccount
+                onCloseMailDetail()
+                if (draftAccount != null) {
+                    composeDraft = ComposeDraft(
+                        accountId = draftAccount.id,
+                        accountTitle = draftAccount.title,
+                        recipient = email,
+                    )
+                }
             },
             onReply = { loaded ->
-                val replyTo = extractEmailAddress(loaded.sender)
+                val replyTo = extractEmailAddress(loaded.replyTo ?: loaded.sender)
                 val subject = if (loaded.subject.startsWith("Re:", ignoreCase = true)) {
                     loaded.subject
                 } else {
                     "Re: ${loaded.subject}"
                 }
-                activeHeader = null
-                composeDraft = ComposeDraft(recipient = replyTo, subject = subject)
+                val draftAccount = emailAccounts.firstOrNull { it.id == sheetAccountId } ?: selectedAccount
+                onCloseMailDetail()
+                if (draftAccount != null) {
+                    composeDraft = ComposeDraft(
+                        accountId = draftAccount.id,
+                        accountTitle = draftAccount.title,
+                        recipient = replyTo,
+                        subject = subject,
+                        inReplyTo = loaded.messageId,
+                    )
+                }
             },
             onForward = { loaded ->
                 val subject = if (loaded.subject.startsWith("Fwd:", ignoreCase = true)) {
@@ -695,53 +632,43 @@ fun InboxScreen(
                     append("主题：${loaded.subject}\n\n")
                     append(loaded.plainText.take(2000))
                 }
-                activeHeader = null
-                composeDraft = ComposeDraft(subject = subject, body = quoted)
-            },
-            onToggleSeen = { loaded ->
-                val targetSeen = loaded.isUnread
-                updateLocalSeen(selectedAccount.id, loaded.uid, seen = targetSeen)
-                scope.launch {
-                    runCatching { onSetMailSeen(selectedAccount.id, loaded.uid, targetSeen) }
-                        .onSuccess { onNotify(if (targetSeen) "已标为已读" else "已标为未读") }
-                        .onFailure { err -> onNotify(err.message ?: "更新已读状态失败") }
+                val draftAccount = emailAccounts.firstOrNull { it.id == sheetAccountId } ?: selectedAccount
+                onCloseMailDetail()
+                if (draftAccount != null) {
+                    composeDraft = ComposeDraft(
+                        accountId = draftAccount.id,
+                        accountTitle = draftAccount.title,
+                        subject = subject,
+                        body = quoted,
+                    )
                 }
             },
-            onRequestDelete = { uid -> pendingDeleteUid = uid },
-            onDismiss = {
-                activeHeader = null
-                detailError = null
+            onToggleSeen = { loaded, notifySheet ->
+                val targetSeen = loaded.isUnread
+                scope.launch {
+                    onToggleMailSeen(sheetAccountId, loaded.uid, targetSeen)
+                        .onSuccess { notifySheet(if (targetSeen) "已标为已读" else "已标为未读") }
+                        .onFailure { err -> notifySheet(err.message ?: "更新已读状态失败") }
+                }
             },
+            onRequestDelete = { uid -> pendingDelete = sheetAccountId to uid },
+            onDismiss = onCloseMailDetail,
         )
     }
 
-    val uidToDelete = pendingDeleteUid
-    if (uidToDelete != null && selectedAccount != null) {
+    pendingDelete?.let { (deleteAccountId, uidToDelete) ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteUid = null },
+            onDismissRequest = { pendingDelete = null },
             title = { Text("删除邮件") },
             text = { Text("确定要从服务器收件箱删除这封邮件吗？此操作无法撤销。") },
             confirmButton = {
                 Button(
                     onClick = {
-                        pendingDeleteUid = null
-                        activeHeader = null
-                        val accId = selectedAccount.id
+                        pendingDelete = null
                         scope.launch {
-                            runCatching { onDeleteMail(accId, uidToDelete) }
-                                .onSuccess {
-                                    val existing = mailboxStates[accId]
-                                    if (existing != null) {
-                                        mailboxStates[accId] = existing.copy(
-                                            items = existing.items.filterNot { it.uid == uidToDelete },
-                                        )
-                                    }
-                                    detailCache.remove("${accId}_$uidToDelete")
-                                    onNotify("邮件已删除")
-                                }
-                                .onFailure { err ->
-                                    onNotify(err.message ?: "删除邮件失败")
-                                }
+                            onDeleteMail(deleteAccountId, uidToDelete)
+                                .onSuccess { onNotify("邮件已删除") }
+                                .onFailure { err -> onNotify(err.message ?: "删除邮件失败") }
                         }
                     },
                 ) {
@@ -749,40 +676,42 @@ fun InboxScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteUid = null }) {
+                TextButton(onClick = { pendingDelete = null }) {
                     Text("取消")
                 }
             },
         )
     }
 
-    val activeDraft = composeDraft
-    if (activeDraft != null && selectedAccount != null) {
+    composeDraft?.let { activeDraft ->
         ComposeMailDialog(
-            accountTitle = selectedAccount.title,
             initialDraft = activeDraft,
             onSend = { recipients, subject, body ->
-                scope.launch {
-                    runCatching { onSendMail(selectedAccount.id, recipients, subject, body) }
-                        .onSuccess {
-                            composeDraft = null
-                            onNotify("邮件已发送")
-                        }
-                        .onFailure { err ->
-                            onNotify(err.message ?: "发送失败")
-                        }
-                }
+                val fromAddress = activeDraft.accountTitle.takeIf { '@' in it }
+                onSendMail(
+                    activeDraft.accountId,
+                    recipients,
+                    subject,
+                    body,
+                    fromAddress,
+                    activeDraft.inReplyTo,
+                )
+            },
+            onSent = {
+                composeDraft = null
+                onNotify("邮件已发送")
             },
             onDismiss = { composeDraft = null },
         )
     }
 
     if (showOAuthDialog && selectedAccount != null) {
+        val oauthAccountId = selectedAccount.id
         OAuthConfigDialog(
             presetId = selectedAccount.presetId,
             onConfirm = { config ->
                 showOAuthDialog = false
-                onStartOAuth(selectedAccount.id, config)
+                onStartOAuth(oauthAccountId, config)
             },
             onDismiss = { showOAuthDialog = false },
         )
@@ -796,280 +725,314 @@ fun InboxScreen(
 )
 @Composable
 private fun MailDetailSheet(
+    accountId: String,
     header: MailHeader,
     detail: MailDetail?,
     loading: Boolean,
     error: String?,
     onRetry: () -> Unit,
-    onCopyText: (String, String) -> Unit,
+    onCopyText: (String, String, Boolean) -> Unit,
     onOpenUrl: (String) -> Unit,
     onMailto: (String) -> Unit,
     onReply: (MailDetail) -> Unit,
     onForward: (MailDetail) -> Unit,
-    onToggleSeen: (MailDetail) -> Unit,
+    onToggleSeen: (MailDetail, (String) -> Unit) -> Unit,
     onRequestDelete: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetSnackbarHostState = remember { SnackbarHostState() }
+    val sheetScope = rememberCoroutineScope()
     val hasHtml = !detail?.htmlBody.isNullOrBlank()
-    var bodyMode by remember(detail?.uid, hasHtml) {
+    var bodyMode by remember(accountId, detail?.uid, hasHtml) {
         mutableStateOf(if (hasHtml) MailBodyMode.HTML else MailBodyMode.PLAIN)
     }
-    var showRemoteImages by remember(detail?.uid) { mutableStateOf(true) }
+    var showRemoteImages by remember(accountId, detail?.uid) { mutableStateOf(true) }
+    var darkReadMode by remember(accountId, detail?.uid) { mutableStateOf(false) }
+
+    fun notifyInSheet(message: String) {
+        sheetScope.launch {
+            sheetSnackbarHostState.currentSnackbarData?.dismiss()
+            sheetSnackbarHostState.showSnackbar(message)
+        }
+    }
+
+    fun copyWithSheetFeedback(label: String, text: String, sensitive: Boolean) {
+        onCopyText(label, text, sensitive)
+        notifyInSheet("已复制 $label")
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.92f)
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .imePadding(),
         ) {
-            Text(
-                text = (detail?.subject ?: header.subject).ifBlank { "（无主题）" },
-                style = MaterialTheme.typography.titleLarge,
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    text = "发件人：${(detail?.sender ?: header.sender).ifBlank { "未知发件人" }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = (detail?.subject ?: header.subject).ifBlank { "（无主题）" },
+                    style = MaterialTheme.typography.titleLarge,
                 )
-                if (!detail?.recipients.isNullOrEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "收件人：${detail?.recipients.orEmpty().joinToString(", ")}",
+                        text = "发件人：${(detail?.sender ?: header.sender).ifBlank { "未知发件人" }}",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (!detail?.recipients.isNullOrEmpty()) {
+                        Text(
+                            text = "收件人：${detail?.recipients.orEmpty().joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = "时间：${formatTimestamp(detail?.receivedAtEpochMs ?: header.receivedAtEpochMs)}",
+                        style = MaterialTheme.typography.labelSmall.tabularNumbers,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = "时间：${formatTimestamp(detail?.receivedAtEpochMs ?: header.receivedAtEpochMs)}",
-                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
 
-            if (loading) {
-                LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(
-                    text = "正在从服务器读取完整邮件正文与图片…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            if (error != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRetry) { Text("重试") }
-                    }
-                }
-            }
-
-            if (detail != null) {
-                if (detail.extractedCode != null || detail.extractedActionUrl != null) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        detail.extractedCode?.let { code ->
-                            Button(
-                                onClick = { onCopyText("验证码", code) },
-                                modifier = Modifier.heightIn(min = 44.dp),
-                            ) {
-                                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("复制验证码：$code", maxLines = 1, softWrap = false)
-                            }
-                        }
-                        detail.extractedActionUrl?.let { url ->
-                            FilledTonalButton(
-                                onClick = { onOpenUrl(url) },
-                                modifier = Modifier.heightIn(min = 44.dp),
-                            ) {
-                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("打开验证链接", maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = { onCopyText("验证链接", url) },
-                                modifier = Modifier.heightIn(min = 44.dp),
-                            ) {
-                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("复制链接", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
+                if (loading) {
+                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        text = "正在从服务器读取完整邮件正文与图片…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
-                if (hasHtml) {
-                    Row(
+                if (error != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        HubSegmentedControl(
-                            options = MailBodyMode.entries,
-                            selected = bodyMode,
-                            labelOf = { it.label },
-                            onSelect = { bodyMode = it },
-                        )
-                        if (bodyMode == MailBodyMode.HTML) {
-                            FilterChip(
-                                selected = showRemoteImages,
-                                onClick = { showRemoteImages = !showRemoteImages },
-                                label = { Text(if (showRemoteImages) "图片已开" else "已隐藏图", maxLines = 1, softWrap = false) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (showRemoteImages) Icons.Rounded.Image else Icons.Rounded.HideImage,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
                             )
+                            TextButton(onClick = onRetry) { Text("重试") }
                         }
                     }
                 }
 
-                if (detail.attachments.isNotEmpty()) {
-                    val attachScroll = rememberScrollState()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalFadingEdge(attachScroll)
-                            .horizontalScroll(attachScroll),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        detail.attachments.forEach { att ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                if (detail != null) {
+                    if (detail.extractedCode != null || detail.extractedActionUrl != null) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            detail.extractedCode?.let { code ->
+                                Button(
+                                    onClick = { copyWithSheetFeedback("验证码", code, true) },
+                                    modifier = Modifier.heightIn(min = 44.dp),
                                 ) {
-                                    Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Text(
-                                        text = "${att.filename} (${formatFileSize(att.sizeBytes)})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                    )
+                                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("复制验证码：$code", maxLines = 1, softWrap = false)
+                                }
+                            }
+                            detail.extractedActionUrl?.let { url ->
+                                FilledTonalButton(
+                                    onClick = { onOpenUrl(url) },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) {
+                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("打开验证链接", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { copyWithSheetFeedback("验证链接", url, false) },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("复制链接", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
                     }
-                }
 
-                HorizontalDivider()
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .hubContainer(shape = RoundedCornerShape(18.dp)),
-                ) {
-                    val html = detail.htmlBody
-                    if (bodyMode == MailBodyMode.HTML && !html.isNullOrBlank()) {
-                        MobileMailHtmlView(
-                            rawHtml = html,
-                            showRemoteImages = showRemoteImages,
-                            onOpenUrl = onOpenUrl,
-                            onMailto = onMailto,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        val plainBody = detail.plainText.ifBlank { "（该邮件无正文内容）" }
-                        val primaryColor = MaterialTheme.colorScheme.primary
-                        val annotated = remember(plainBody, primaryColor) {
-                            buildLinkifiedText(plainBody, primaryColor, onOpenUrl)
-                        }
-                        SelectionContainer {
-                            Text(
-                                text = annotated,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(14.dp),
+                    if (hasHtml) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            HubSegmentedControl(
+                                options = MailBodyMode.entries,
+                                selected = bodyMode,
+                                labelOf = { it.label },
+                                onSelect = { bodyMode = it },
                             )
+                            if (bodyMode == MailBodyMode.HTML) {
+                                FilterChip(
+                                    selected = showRemoteImages,
+                                    onClick = { showRemoteImages = !showRemoteImages },
+                                    label = { Text(if (showRemoteImages) "图片已开" else "已隐藏图", maxLines = 1, softWrap = false) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (showRemoteImages) Icons.Rounded.Image else Icons.Rounded.HideImage,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                )
+                                FilterChip(
+                                    selected = darkReadMode,
+                                    onClick = { darkReadMode = !darkReadMode },
+                                    label = { Text("暗色阅读", maxLines = 1, softWrap = false) },
+                                )
+                            }
                         }
                     }
-                }
 
-                val bottomActionScroll = rememberScrollState()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalFadingEdge(bottomActionScroll)
-                        .horizontalScroll(bottomActionScroll)
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AssistChip(
-                        onClick = { onReply(detail) },
-                        label = { Text("回复") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    )
-                    AssistChip(
-                        onClick = { onForward(detail) },
-                        label = { Text("转发") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    )
-                    AssistChip(
-                        onClick = { onToggleSeen(detail) },
-                        label = { Text(if (detail.isUnread) "标为已读" else "标为未读") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (detail.isUnread) Icons.Rounded.MarkEmailRead else Icons.Rounded.MarkEmailUnread,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                    if (detail.attachments.isNotEmpty()) {
+                        val attachScroll = rememberScrollState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalFadingEdge(attachScroll)
+                                .horizontalScroll(attachScroll),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            detail.attachments.forEach { att ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "${att.filename} (${formatFileSize(att.sizeBytes)})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .hubContainer(shape = RoundedCornerShape(18.dp)),
+                    ) {
+                        val html = detail.htmlBody
+                        if (bodyMode == MailBodyMode.HTML && !html.isNullOrBlank()) {
+                            MobileMailHtmlView(
+                                detailKey = "${accountId}_${detail.uid}",
+                                rawHtml = html,
+                                showRemoteImages = showRemoteImages,
+                                darkReadMode = darkReadMode,
+                                onOpenUrl = onOpenUrl,
+                                onMailto = onMailto,
+                                modifier = Modifier.fillMaxSize(),
                             )
-                        },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    )
-                    AssistChip(
-                        onClick = { onCopyText("邮件正文", detail.plainText) },
-                        label = { Text("复制正文") },
-                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    )
-                    AssistChip(
-                        onClick = { onRequestDelete(detail.uid) },
-                        label = { Text("删除") },
-                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    )
+                        } else {
+                            val plainBody = detail.plainText.ifBlank { "（该邮件无正文内容）" }
+                            val primaryColor = MaterialTheme.colorScheme.primary
+                            val annotated = remember(plainBody, primaryColor) {
+                                buildLinkifiedText(plainBody, primaryColor, onOpenUrl)
+                            }
+                            SelectionContainer {
+                                Text(
+                                    text = annotated,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(14.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    val bottomActionScroll = rememberScrollState()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalFadingEdge(bottomActionScroll)
+                            .horizontalScroll(bottomActionScroll)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AssistChip(
+                            onClick = { onReply(detail) },
+                            label = { Text("回复") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        )
+                        AssistChip(
+                            onClick = { onForward(detail) },
+                            label = { Text("转发") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        )
+                        AssistChip(
+                            onClick = { onToggleSeen(detail, ::notifyInSheet) },
+                            label = { Text(if (detail.isUnread) "标为已读" else "标为未读") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (detail.isUnread) Icons.Rounded.MarkEmailRead else Icons.Rounded.MarkEmailUnread,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        )
+                        AssistChip(
+                            onClick = { copyWithSheetFeedback("邮件正文", detail.plainText, false) },
+                            label = { Text("复制正文") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        )
+                        AssistChip(
+                            onClick = { onRequestDelete(detail.uid) },
+                            label = { Text("删除") },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        )
+                    }
                 }
             }
+
+            SnackbarHost(
+                hostState = sheetSnackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
@@ -1077,36 +1040,47 @@ private fun MailDetailSheet(
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 private fun MobileMailHtmlView(
+    detailKey: String,
     rawHtml: String,
     showRemoteImages: Boolean,
+    darkReadMode: Boolean,
     onOpenUrl: (String) -> Unit,
     onMailto: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val textColorHex = colorToHex(MaterialTheme.colorScheme.onSurface)
-    val linkColorHex = colorToHex(MaterialTheme.colorScheme.primary)
+    val bgHex = if (darkReadMode) "#16181C" else "#FFFFFF"
+    val textColorHex = if (darkReadMode) "#E4E6EB" else "#1A1C1E"
+    val linkColorHex = if (darkReadMode) "#8AB4F8" else "#0B57D0"
+    val canvasColorInt = if (darkReadMode) AndroidColor.rgb(0x16, 0x18, 0x1C) else AndroidColor.WHITE
     val fontSizeSp = MaterialTheme.typography.bodyMedium.fontSize.value.coerceIn(13f, 20f)
-    val wrappedHtml = remember(rawHtml, textColorHex, linkColorHex, fontSizeSp, isDark) {
+    val wrappedHtml = remember(rawHtml, bgHex, textColorHex, linkColorHex, fontSizeSp, darkReadMode) {
         buildResponsiveMailHtml(
             rawHtml = rawHtml,
+            backgroundHex = bgHex,
             textColorHex = textColorHex,
             linkColorHex = linkColorHex,
             fontSizePx = fontSizeSp,
-            isDark = isDark,
+            isDark = darkReadMode,
         )
     }
+    val allowRemoteRef = remember { AtomicBoolean(showRemoteImages) }
+    val openUrlRef = remember { AtomicReference(onOpenUrl) }
+    val mailtoRef = remember { AtomicReference(onMailto) }
+    allowRemoteRef.set(showRemoteImages)
+    openUrlRef.set(onOpenUrl)
+    mailtoRef.set(onMailto)
 
     AndroidView(
         modifier = modifier,
         factory = { context ->
             WebView(context).apply {
-                setBackgroundColor(AndroidColor.TRANSPARENT)
+                setBackgroundColor(canvasColorInt)
                 settings.apply {
                     javaScriptEnabled = false
                     allowFileAccess = false
                     allowContentAccess = false
                     domStorageEnabled = false
+                    cacheMode = WebSettings.LOAD_NO_CACHE
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     useWideViewPort = true
                     loadWithOverviewMode = true
@@ -1115,45 +1089,137 @@ private fun MobileMailHtmlView(
                     loadsImagesAutomatically = true
                     blockNetworkImage = !showRemoteImages
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        isAlgorithmicDarkeningAllowed = isDark
+                        isAlgorithmicDarkeningAllowed = darkReadMode
                     }
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val url = request?.url?.toString().orEmpty()
-                        return handleMailLink(url, onOpenUrl, onMailto)
+                        if (request?.isForMainFrame == true && request.hasGesture()) {
+                            val url = request.url?.toString().orEmpty()
+                            handleMailLink(url, openUrlRef.get(), mailtoRef.get())
+                        }
+                        return true
                     }
 
                     @Deprecated("Deprecated in Java")
-                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
-                        handleMailLink(url.orEmpty(), onOpenUrl, onMailto)
+                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString()
+                        return if (isAllowedMailSubresource(url, allowRemoteRef.get())) {
+                            null
+                        } else {
+                            WebResourceResponse(
+                                "text/plain",
+                                "utf-8",
+                                403,
+                                "Blocked",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0)),
+                            )
+                        }
+                    }
                 }
-                // Allow smooth vertical/horizontal scrolling & pinch zoom inside ModalBottomSheet.
+                var downY = 0f
                 setOnTouchListener { v, event ->
                     when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                        MotionEvent.ACTION_DOWN -> {
+                            downY = event.y
                             v.parent?.requestDisallowInterceptTouchEvent(true)
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val pullingDownAtTop = (event.y - downY) > 0f && !v.canScrollVertically(-1)
+                            val disallow = event.pointerCount > 1 || !pullingDownAtTop
+                            v.parent?.requestDisallowInterceptTouchEvent(disallow)
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                             v.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
                     }
                     false
                 }
-                loadDataWithBaseURL("https://localhost/", wrappedHtml, "text/html", "UTF-8", null)
-                tag = Triple(wrappedHtml, showRemoteImages, isDark)
+                loadDataWithBaseURL(null, wrappedHtml, "text/html", "UTF-8", null)
+                tag = listOf(detailKey, wrappedHtml.hashCode(), wrappedHtml.length, showRemoteImages, darkReadMode)
             }
         },
         update = { webView ->
-            val currentTag = Triple(wrappedHtml, showRemoteImages, isDark)
+            allowRemoteRef.set(showRemoteImages)
+            openUrlRef.set(onOpenUrl)
+            mailtoRef.set(onMailto)
+            webView.setBackgroundColor(canvasColorInt)
+            val currentTag = listOf(detailKey, wrappedHtml.hashCode(), wrappedHtml.length, showRemoteImages, darkReadMode)
             if (webView.tag != currentTag) {
                 webView.settings.blockNetworkImage = !showRemoteImages
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    webView.settings.isAlgorithmicDarkeningAllowed = isDark
+                    webView.settings.isAlgorithmicDarkeningAllowed = darkReadMode
                 }
-                webView.loadDataWithBaseURL("https://localhost/", wrappedHtml, "text/html", "UTF-8", null)
+                webView.loadDataWithBaseURL(null, wrappedHtml, "text/html", "UTF-8", null)
                 webView.tag = currentTag
             }
         },
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.loadUrl("about:blank")
+            webView.clearHistory()
+            webView.removeAllViews()
+            webView.destroy()
+        },
     )
+}
+
+private val HTML_DOCTYPE_REGEX = Regex("<!doctype[^>]*>", RegexOption.IGNORE_CASE)
+private val HTML_WRAPPER_TAG_REGEX = Regex("</?(?:html|head|body)\\b[^>]*>", RegexOption.IGNORE_CASE)
+private val HTML_META_BASE_REGEX = Regex("<(?:meta|base)\\b[^>]*>", RegexOption.IGNORE_CASE)
+private val HTML_TITLE_REGEX = Regex("<title\\b[^>]*>[\\s\\S]*?</title>", RegexOption.IGNORE_CASE)
+private val HTML_SCRIPT_BLOCK_REGEX = Regex("<script\\b[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE)
+private val HTML_SCRIPT_SELF_REGEX = Regex("<script\\b[^>]*/>", RegexOption.IGNORE_CASE)
+private val HTML_IFRAME_BLOCK_REGEX = Regex("<iframe\\b[^>]*>[\\s\\S]*?</iframe>", RegexOption.IGNORE_CASE)
+private val HTML_IFRAME_SELF_REGEX = Regex("<iframe\\b[^>]*/?>", RegexOption.IGNORE_CASE)
+
+internal fun sanitizeMailHtmlFragment(rawHtml: String): String =
+    rawHtml
+        .replace(HTML_DOCTYPE_REGEX, "")
+        .replace(HTML_TITLE_REGEX, "")
+        .replace(HTML_SCRIPT_BLOCK_REGEX, "")
+        .replace(HTML_SCRIPT_SELF_REGEX, "")
+        .replace(HTML_IFRAME_BLOCK_REGEX, "")
+        .replace(HTML_IFRAME_SELF_REGEX, "")
+        .replace(HTML_META_BASE_REGEX, "")
+        .replace(HTML_WRAPPER_TAG_REGEX, "")
+        .trim()
+
+internal fun isAllowedMailSubresource(url: String?, allowRemoteImages: Boolean): Boolean {
+    val raw = url?.trim().orEmpty()
+    if (raw.isEmpty()) return false
+    if (raw.equals("about:blank", ignoreCase = true) || raw.startsWith("data:", ignoreCase = true)) {
+        return true
+    }
+    if (!raw.startsWith("https://", ignoreCase = true)) return false
+    val host = raw.toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT)?.removeSurrounding("[", "]") ?: return false
+    if (host.isEmpty() ||
+        host == "localhost" ||
+        host.endsWith(".localhost") ||
+        host.startsWith("127.") ||
+        host == "0.0.0.0" ||
+        host == "::1" ||
+        host == "0:0:0:0:0:0:0:1"
+    ) {
+        return false
+    }
+    return allowRemoteImages
+}
+
+internal fun parseMailtoAddress(url: String): String? {
+    if (!url.startsWith("mailto:", ignoreCase = true)) return null
+    val raw = url.drop(7).substringBefore('?').substringBefore('#').trim()
+    if (raw.isEmpty()) return null
+    val decoded = runCatching {
+        URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
+    }.getOrDefault(raw).trim()
+    return decoded.takeIf { it.isNotEmpty() }
 }
 
 private fun handleMailLink(
@@ -1165,22 +1231,20 @@ private fun handleMailLink(
         onOpenUrl(url)
         return true
     }
-    if (url.startsWith("mailto:", ignoreCase = true)) {
-        val email = url.removePrefix("mailto:").substringBefore('?').trim()
-        if (email.isNotEmpty()) onMailto(email)
-        return true
-    }
+    parseMailtoAddress(url)?.let(onMailto)
     return true
 }
 
 private fun buildResponsiveMailHtml(
     rawHtml: String,
+    backgroundHex: String,
     textColorHex: String,
     linkColorHex: String,
     fontSizePx: Float,
     isDark: Boolean,
 ): String {
     val scheme = if (isDark) "dark" else "light"
+    val cleanFragment = sanitizeMailHtmlFragment(rawHtml)
     return """
         <!doctype html>
         <html>
@@ -1195,7 +1259,7 @@ private fun buildResponsiveMailHtml(
               width: 100%;
               max-width: 100%;
               box-sizing: border-box;
-              background: transparent;
+              background: $backgroundHex;
               color: $textColorHex;
               font-family: -apple-system, BlinkMacSystemFont, Roboto, "Noto Sans SC", sans-serif;
               font-size: ${fontSizePx}px;
@@ -1226,14 +1290,9 @@ private fun buildResponsiveMailHtml(
             }
           </style>
         </head>
-        <body>$rawHtml</body>
+        <body>$cleanFragment</body>
         </html>
     """.trimIndent()
-}
-
-private fun colorToHex(color: Color): String {
-    val argb = color.toArgb()
-    return String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
 }
 
 private fun buildLinkifiedText(
@@ -1280,30 +1339,42 @@ private fun formatFileSize(bytes: Long): String = when {
 
 @Composable
 private fun ComposeMailDialog(
-    accountTitle: String,
     initialDraft: ComposeDraft,
-    onSend: (List<String>, String, String) -> Unit,
+    onSend: suspend (List<String>, String, String) -> Unit,
+    onSent: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var recipientsText by remember(initialDraft) { mutableStateOf(initialDraft.recipient) }
     var subject by remember(initialDraft) { mutableStateOf(initialDraft.subject) }
     var body by remember(initialDraft) { mutableStateOf(initialDraft.body) }
+    var sending by remember(initialDraft) { mutableStateOf(false) }
+    var sendError by remember(initialDraft) { mutableStateOf<String?>(null) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!sending) onDismiss() },
         title = { Text("发送邮件") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
-                    text = "发件账号：$accountTitle",
+                    text = "发件账号：${initialDraft.accountTitle}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
                     value = recipientsText,
-                    onValueChange = { recipientsText = it },
+                    onValueChange = {
+                        recipientsText = it
+                        sendError = null
+                    },
                     label = { Text("收件人（逗号分隔）*") },
                     singleLine = true,
+                    enabled = !sending,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1311,6 +1382,7 @@ private fun ComposeMailDialog(
                     onValueChange = { subject = it },
                     label = { Text("主题") },
                     singleLine = true,
+                    enabled = !sending,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1319,26 +1391,56 @@ private fun ComposeMailDialog(
                     label = { Text("正文") },
                     minLines = 4,
                     maxLines = 8,
+                    enabled = !sending,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (sendError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = sendError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
+                enabled = !sending && recipientsText.isNotBlank(),
                 onClick = {
                     val recipients = recipientsText.split(',', ';')
                         .map(String::trim)
                         .filter(String::isNotEmpty)
-                    if (recipients.isNotEmpty()) {
-                        onSend(recipients, subject.trim(), body)
+                    if (recipients.isEmpty()) {
+                        sendError = "请填写至少一个收件人邮箱"
+                        return@Button
+                    }
+                    sendError = null
+                    sending = true
+                    scope.launch {
+                        runSuspendCatching {
+                            onSend(recipients, subject.trim(), body)
+                        }.onSuccess {
+                            sending = false
+                            onSent()
+                        }.onFailure { err ->
+                            sending = false
+                            sendError = err.message ?: "发送失败，请检查收件人与 SMTP 配置"
+                        }
                     }
                 },
             ) {
-                Text("发送")
+                Text(if (sending) "发送中…" else "发送")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(enabled = !sending, onClick = onDismiss) { Text("取消") }
         },
     )
 }
@@ -1350,7 +1452,7 @@ private fun OAuthConfigDialog(
     onDismiss: () -> Unit,
 ) {
     val isOutlook = presetId == "outlook"
-    var authEndpoint by remember {
+    var authEndpoint by remember(presetId) {
         mutableStateOf(
             if (isOutlook) {
                 "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
@@ -1359,7 +1461,7 @@ private fun OAuthConfigDialog(
             },
         )
     }
-    var tokenEndpoint by remember {
+    var tokenEndpoint by remember(presetId) {
         mutableStateOf(
             if (isOutlook) {
                 "https://login.microsoftonline.com/common/oauth2/v2.0/token"
@@ -1368,7 +1470,7 @@ private fun OAuthConfigDialog(
             },
         )
     }
-    var scopesText by remember {
+    var scopesText by remember(presetId) {
         mutableStateOf(
             if (isOutlook) {
                 "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
@@ -1377,12 +1479,23 @@ private fun OAuthConfigDialog(
             },
         )
     }
+    val scopes = remember(scopesText) {
+        scopesText.split(Regex("\\s+")).filter(String::isNotBlank).toSet()
+    }
+    val canConfirm = authEndpoint.trim().startsWith("https://") &&
+        tokenEndpoint.trim().startsWith("https://") &&
+        scopes.isNotEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("OAuth 2.0 授权配置") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     text = "请确认自有 OAuth 应用已配置回调 URI：com.accounthub.app:/oauth2redirect",
                     style = MaterialTheme.typography.bodySmall,
@@ -1413,9 +1526,9 @@ private fun OAuthConfigDialog(
         },
         confirmButton = {
             Button(
+                enabled = canConfirm,
                 onClick = {
-                    val scopes = scopesText.split(Regex("\\s+")).filter(String::isNotBlank).toSet()
-                    if (authEndpoint.startsWith("https://") && tokenEndpoint.startsWith("https://") && scopes.isNotEmpty()) {
+                    if (canConfirm) {
                         onConfirm(OAuthConfiguration(authEndpoint.trim(), tokenEndpoint.trim(), scopes))
                     }
                 },

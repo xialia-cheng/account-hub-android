@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.AlertDialog
@@ -50,6 +52,7 @@ import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.ui.components.formatBalance
 import com.accounthub.app.ui.components.formatTokenCount
 import com.accounthub.app.ui.theme.tabularNumbers
+import com.accounthub.app.util.runSuspendCatching
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -63,12 +66,12 @@ fun ManualQuotaDialog(
     onDismiss: () -> Unit,
 ) {
     val presetQuotas = preset?.quotas.orEmpty()
-    var selectedId by remember { mutableStateOf(presetQuotas.firstOrNull()?.id ?: "manual") }
-    var label by remember { mutableStateOf(presetQuotas.firstOrNull()?.label ?: "5小时额度") }
-    var tone by remember { mutableStateOf(presetQuotas.firstOrNull()?.tone ?: "primary") }
-    var periodMs by remember { mutableStateOf(presetQuotas.firstOrNull()?.periodMs) }
-    var percent by remember { mutableFloatStateOf(100f) }
-    var resetHoursText by remember {
+    var selectedId by remember(account.id) { mutableStateOf(presetQuotas.firstOrNull()?.id ?: "manual") }
+    var label by remember(account.id) { mutableStateOf(presetQuotas.firstOrNull()?.label ?: "5小时额度") }
+    var tone by remember(account.id) { mutableStateOf(presetQuotas.firstOrNull()?.tone ?: "primary") }
+    var periodMs by remember(account.id) { mutableStateOf(presetQuotas.firstOrNull()?.periodMs) }
+    var percent by remember(account.id) { mutableFloatStateOf(100f) }
+    var resetHoursText by remember(account.id) {
         mutableStateOf(
             presetQuotas.firstOrNull()?.periodMs?.let { (it / 3_600_000L).toString() }.orEmpty(),
         )
@@ -78,7 +81,12 @@ fun ManualQuotaDialog(
         onDismissRequest = onDismiss,
         title = { Text("记录额度 · ${account.title}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (presetQuotas.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -140,6 +148,7 @@ fun ManualQuotaDialog(
         },
         confirmButton = {
             Button(
+                enabled = label.isNotBlank(),
                 onClick = {
                     val trimmedLabel = label.trim().ifBlank { return@Button }
                     val hours = resetHoursText.toDoubleOrNull()?.takeIf { it > 0 }
@@ -175,15 +184,17 @@ fun TotpDialog(
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var code by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var remainingSeconds by remember { mutableIntStateOf(30) }
+    var code by remember(account.id) { mutableStateOf<String?>(null) }
+    var error by remember(account.id) { mutableStateOf<String?>(null) }
+    var remainingSeconds by remember(account.id) { mutableIntStateOf(30) }
+    var copiedRecently by remember(account.id) { mutableStateOf(false) }
 
     LaunchedEffect(account.id) {
         while (true) {
-            val nowSec = System.currentTimeMillis() / 1000L
+            val nowMs = System.currentTimeMillis()
+            val nowSec = nowMs / 1000L
             remainingSeconds = (30 - (nowSec % 30)).toInt()
-            runCatching { onGenerateTotp(account.id, nowSec) }
+            runSuspendCatching { onGenerateTotp(account.id, nowSec) }
                 .onSuccess {
                     code = it
                     error = null
@@ -192,7 +203,15 @@ fun TotpDialog(
                     code = null
                     error = "未配置有效的 TOTP 密钥，请在编辑账号中录入 Base32 密钥。"
                 }
-            delay(1000L)
+            val delayMs = (1000L - (nowMs % 1000L) + 15L).coerceIn(50L, 1050L)
+            delay(delayMs)
+        }
+    }
+
+    LaunchedEffect(copiedRecently) {
+        if (copiedRecently) {
+            delay(2_000L)
+            copiedRecently = false
         }
     }
 
@@ -201,7 +220,9 @@ fun TotpDialog(
         title = { Text("2FA 动态验证码 · ${account.title}") },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -248,14 +269,17 @@ fun TotpDialog(
                     }
                     code?.let { raw ->
                         FilledTonalButton(
-                            onClick = { onCopy(raw) },
+                            onClick = {
+                                onCopy(raw)
+                                copiedRecently = true
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp),
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("复制 6 位验证码")
+                            Text(if (copiedRecently) "已复制到剪贴板" else "复制 6 位验证码")
                         }
                     }
                 }
@@ -278,23 +302,28 @@ fun BalanceEstimateDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var provider by remember { mutableStateOf(account.presetId) }
-    var model by remember {
+    var provider by remember(account.id) { mutableStateOf(account.presetId) }
+    var model by remember(account.id) {
         mutableStateOf(
             discoveredModels.firstOrNull()
                 ?: account.modelAliases.keys.firstOrNull()
                 ?: "deepseek-chat",
         )
     }
-    var outputShare by remember { mutableFloatStateOf(0.25f) }
-    var loading by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<Map<String, Long>?>(null) }
+    var outputShare by remember(account.id) { mutableFloatStateOf(0.25f) }
+    var loading by remember(account.id) { mutableStateOf(false) }
+    var results by remember(account.id) { mutableStateOf<Map<String, Long>?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("余额折算 Token · ${account.title}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = "当前余额：${balances.joinToString(" · ") { formatBalance(it) }}",
                     style = MaterialTheme.typography.labelLarge.tabularNumbers,
@@ -333,10 +362,13 @@ fun BalanceEstimateDialog(
                     onClick = {
                         scope.launch {
                             loading = true
-                            results = runCatching {
-                                onEstimate(account.id, provider.trim(), model.trim(), outputShare.toDouble())
-                            }.getOrDefault(emptyMap())
-                            loading = false
+                            try {
+                                results = runSuspendCatching {
+                                    onEstimate(account.id, provider.trim(), model.trim(), outputShare.toDouble())
+                                }.getOrDefault(emptyMap())
+                            } finally {
+                                loading = false
+                            }
                         }
                     },
                     enabled = !loading && provider.isNotBlank() && model.isNotBlank(),

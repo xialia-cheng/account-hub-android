@@ -11,7 +11,9 @@ object TokenRunwayEstimator {
     fun fromPercent(percent: Int, tokensPerPercent: Double?, multiplier: Double = 1.0): Long? {
         if (tokensPerPercent == null || !tokensPerPercent.isFinite() || tokensPerPercent <= 0) return null
         require(multiplier.isFinite() && multiplier > 0)
-        return (percent.coerceIn(0, 100) * tokensPerPercent / multiplier).toLong()
+        val estimated = percent.coerceIn(0, 100) * tokensPerPercent / multiplier
+        if (!estimated.isFinite() || estimated < 0 || estimated > Long.MAX_VALUE.toDouble()) return null
+        return estimated.toLong()
     }
 
     fun fromBalance(amount: Double, currency: String, rate: ModelRate, outputShare: Double): Long? {
@@ -19,7 +21,10 @@ object TokenRunwayEstimator {
         if (!amount.isFinite() || amount < 0 || !currency.equals(rate.currency, ignoreCase = true)) return null
         if (rate.inputPerMillion < 0 || rate.outputPerMillion < 0) return null
         val cost = rate.inputPerMillion * (1 - outputShare) + rate.outputPerMillion * outputShare
-        return cost.takeIf { it.isFinite() && it > 0 }?.let { (amount / it * 1_000_000).toLong() }
+        if (!cost.isFinite() || cost <= 0) return null
+        val estimated = amount / cost * 1_000_000.0
+        if (!estimated.isFinite() || estimated < 0 || estimated > Long.MAX_VALUE.toDouble()) return null
+        return estimated.toLong()
     }
 
     // models.dev quotes prices per million tokens in USD, under provider.models[model].cost.
@@ -37,8 +42,9 @@ object TokenRunwayEstimator {
     }
 
     fun calibrate(previous: Double?, before: Int, after: Int, recordedTokens: Long): Double? {
-        if (before !in 0..100 || after !in 0..100 || before <= after || recordedTokens <= 0) return previous
+        val cleanPrev = previous?.takeIf { it.isFinite() && it > 0.0 }
+        if (before !in 0..100 || after !in 0..100 || before <= after || recordedTokens <= 0) return cleanPrev
         val sample = recordedTokens.toDouble() / (before - after)
-        return previous?.let { 0.8 * it + 0.2 * sample } ?: sample
+        return cleanPrev?.let { 0.8 * it + 0.2 * sample } ?: sample
     }
 }

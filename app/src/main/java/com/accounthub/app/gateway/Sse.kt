@@ -27,8 +27,7 @@ internal class SseReader(private val source: BufferedSource) {
         var chars = 0
         while (!source.exhausted()) {
             val line = source.readUtf8LineStrict(1024L * 1024)
-            chars += line.length + 1
-            if (chars > 2 * 1024 * 1024) throw IOException("SSE frame too large")
+            if (line.startsWith(':')) continue
             if (line.isEmpty()) {
                 if (data.isNotEmpty()) return SseFrame(event, data.joinToString("\n"), id)
                 event = null
@@ -36,6 +35,8 @@ internal class SseReader(private val source: BufferedSource) {
                 chars = 0
                 continue
             }
+            chars += line.length + 1
+            if (chars > 2 * 1024 * 1024) throw IOException("SSE frame too large")
             val field = line.substringBefore(':')
             val value = line.substringAfter(':', "").removePrefix(" ")
             when (field) {

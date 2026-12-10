@@ -5,6 +5,7 @@ import com.accounthub.app.domain.adapter.providerKey
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.domain.model.RelayRoute
+import com.accounthub.app.util.awaitResponse
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -23,6 +24,9 @@ import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,7 +44,13 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.time.Duration
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 class RelayServer(
     private val repository: AccountRepository,
@@ -49,16 +59,21 @@ class RelayServer(
     private val translator: ProtocolTranslator = ProtocolTranslator(),
 ) {
     private val http = httpClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(300, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .build()
     private val lifecycle = Mutex()
-    private val discoveredModels = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private val discoveredModels = ConcurrentHashMap<String, List<String>>()
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+    private val _runningPort = MutableStateFlow<Int?>(null)
+    val runningPortFlow: StateFlow<Int?> = _runningPort
 
-    @Volatile var runningPort: Int? = null
-        private set
+    val runningPort: Int?
+        get() = _runningPort.value
 
     fun updateDiscoveredModels(accountId: String, models: List<String>) {
         if (models.isEmpty()) {
@@ -66,6 +81,11 @@ class RelayServer(
         } else {
             discoveredModels[accountId] = models.distinct()
         }
+    }
+
+    fun removeAccountState(accountId: String) {
+        discoveredModels.remove(accountId)
+        scheduler.forgetAccount(accountId)
     }
 
     fun schedulerSnapshot(): Map<String, AccountScheduler.AccountRuntimeStatus> = scheduler.snapshot()
@@ -87,8 +107,11 @@ class RelayServer(
                 get("/v1/models") {
                     if (call.authorize(localToken)) call.respondModels()
                 }
-                get("/v1/models/{id}") {
-                    if (call.authorize(localToken)) call.respondModel(call.parameters["id"].orEmpty())
+                get("/v1/models/{id...}") {
+                    if (call.authorize(localToken)) {
+                        val modelId = call.parameters.getAll("id")?.joinToString("/").orEmpty()
+                        call.respondModel(modelId)
+                    }
                 }
                 for (route in listOf(RelayRoute.CHAT, RelayRoute.RESPONSES, RelayRoute.MESSAGES)) {
                     post(route.path) {
@@ -104,7 +127,7 @@ class RelayServer(
             withContext(Dispatchers.IO) { engine.start(wait = false) }
             val activePort = engine.engine.resolvedConnectors().single().port
             server = engine
-            runningPort = activePort
+            _runningPort.value = activePort
             activePort
         } catch (error: Exception) {
             withContext(NonCancellable + Dispatchers.IO) { engine.stop(0, 1000) }
@@ -116,7 +139,7 @@ class RelayServer(
         val engine = server ?: return@withLock
         withContext(NonCancellable + Dispatchers.IO) { engine.stop(100, 2000) }
         server = null
-        runningPort = null
+        _runningPort.value = null
     }
 
     private suspend fun ApplicationCall.authorize(token: String): Boolean {
@@ -130,11 +153,19 @@ class RelayServer(
     }
 
     private suspend fun collectPoolModels(pool: String): List<String> {
-        val accounts = repository.relayAccounts().filter { pool in it.poolIds }
+        val now = System.currentTimeMillis()
+        val accounts = repository.relayAccounts().filter { account ->
+            pool in account.poolIds &&
+                account.baseUrl.isNotBlank() &&
+                account.enabledRoutes.isNotEmpty() &&
+                account.expiryDateEpochMs?.let { it <= now } != true
+        }
         return accounts.flatMap { account ->
-            val aliases = account.modelAliases.keys
-            val discovered = discoveredModels[account.id].orEmpty()
-            aliases + discovered
+            if (account.modelAliases.isNotEmpty()) {
+                account.modelAliases.keys
+            } else {
+                discoveredModels[account.id].orEmpty()
+            }
         }.distinct().sorted()
     }
 
@@ -199,7 +230,10 @@ class RelayServer(
     }
 
     private suspend fun relayPayload(call: ApplicationCall, route: RelayRoute, payload: RelayPayload) {
-        val stateful = route == RelayRoute.RESPONSES && ("previous_response_id" in payload.body || "conversation" in payload.body)
+        val prevResponseId = payload.body.text("previous_response_id")?.takeIf(String::isNotBlank)
+        val conversationId = payload.body.text("conversation")?.takeIf(String::isNotBlank)
+        val stateful = route == RelayRoute.RESPONSES && (prevResponseId != null || conversationId != null)
+        val pinnedOnly = route == RelayRoute.RESPONSES && prevResponseId != null
         if (stateful && payload.affinity == null) {
             return call.problem(400, "Set session_id before creating a stateful Responses conversation")
         }
@@ -218,17 +252,26 @@ class RelayServer(
                 AccountScheduler.Candidate(account, upstream, hops, model)
             }
         }
-        val excluded = mutableSetOf<String>()
+        val excludedAccounts = mutableSetOf<String>()
+        val excludedRoutes = mutableSetOf<Pair<String, RelayRoute>>()
         var last = Failure(503, "No available account in the selected pool")
         repeat(MAX_ATTEMPTS) {
-            val lease = scheduler.acquire(candidates, payload.affinity, excluded, stateful)
+            val available = candidates.filter { candidate ->
+                candidate.account.id !in excludedAccounts &&
+                    (candidate.account.id to candidate.route) !in excludedRoutes
+            }
+            val lease = scheduler.acquire(available, payload.affinity, excludedAccounts, pinnedOnly)
                 ?: return call.problem(last.code, last.message)
             val result = lease.use {
                 attempt(call, route, payload, lease, stateful)
             }
             if (result == null) return
             last = result
-            excluded += lease.candidate.account.id
+            if (result.excludeRouteOnly) {
+                excludedRoutes += lease.candidate.account.id to lease.candidate.route
+            } else {
+                excludedAccounts += lease.candidate.account.id
+            }
             if (stateful || !result.retry) return call.problem(last.code, last.message)
         }
         call.problem(last.code, last.message)
@@ -254,19 +297,9 @@ class RelayServer(
         val secret = current.second.apiKey?.takeIf(String::isNotBlank)
             ?: return Failure(503, "An enabled account is missing an API key", true)
         val body = try {
-            val translated = translator.request(route, candidate.route, payload.body, candidate.model)
-            if (route == RelayRoute.GEMINI && candidate.route == RelayRoute.CHAT && payload.streaming) {
-                JsonObject(
-                    translated + buildJsonObject {
-                        put("stream", true)
-                        put("stream_options", buildJsonObject { put("include_usage", true) })
-                    },
-                )
-            } else {
-                translated
-            }
+            translator.request(route, candidate.route, payload.body, candidate.model, payload.streaming)
         } catch (e: UnsupportedTranslation) {
-            return Failure(422, e.message ?: "Unsupported conversion", true)
+            return Failure(422, e.message ?: "Unsupported conversion", retry = true, excludeRouteOnly = true)
         }
 
         val request = try {
@@ -284,54 +317,89 @@ class RelayServer(
         var usage = Usage()
         var committed = false
         var rateWindows = emptyList<QuotaWindow>()
+        val upstreamCall = http.newCall(request)
         try {
-            val response = runInterruptible(Dispatchers.IO) { http.newCall(request).execute() }
+            val response = upstreamCall.awaitResponse()
             response.use { upstream ->
                 status = upstream.code
                 if (!upstream.isSuccessful) {
-                    val cool = status in setOf(429, 403, 502, 503, 504) ||
+                    if (status == 429) {
+                        rateWindows = RateLimitHeaders.read(upstream.headers, candidate.model, System.currentTimeMillis())
+                    }
+                    val cool = status in setOf(401, 403, 429, 500, 502, 503, 504, 529) ||
                         (status == 400 && account.http400TriggersCooldown)
-                    if (cool) lease.coolDown(cooldown(upstream))
+                    val cooldownDuration = if (status == 401) {
+                        maxOf(cooldown(upstream), AUTH_COOLDOWN_MS)
+                    } else {
+                        cooldown(upstream)
+                    }
+                    if (cool) lease.coolDown(cooldownDuration)
                     val retry = cool && !stateful
-                    if (retry) return Failure(status, "Upstream rejected the request", true)
+                    if (retry) {
+                        val msg = if (status == 401) "Upstream authentication failed" else "Upstream rejected the request"
+                        return Failure(status, msg, true)
+                    }
                     committed = true
-                    call.errorFrom(upstream)
+                    if (status == 401) {
+                        call.problem(502, "Upstream authentication failed; verify account API key")
+                    } else {
+                        call.errorFrom(upstream)
+                    }
                     return null
                 }
                 rateWindows = RateLimitHeaders.read(upstream.headers, candidate.model, System.currentTimeMillis())
-                val source = upstream.body?.source() ?: return Failure(502, "Upstream returned an empty body", true)
+                val source = upstream.body?.source() ?: run {
+                    status = 502
+                    return Failure(502, "Upstream returned an empty body", true)
+                }
                 if (payload.streaming) {
-                    val parser = SseReader(source)
-                    val stream = if (route == candidate.route) {
-                        null
-                    } else {
-                        val includeUsage = payload.body.obj("stream_options")?.bool("include_usage") == true
-                        streamTranslation(candidate.route, route, includeUsage)
+                    val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
+                        if (cause is CancellationException) upstreamCall.cancel()
                     }
-                    val first = readFirst(parser, stream)
-                    usage = usage.merge(first.usage)
-                    committed = true
-                    lease.bind(payload.affinity)
-                    call.respondBytesWriter(ContentType.Text.EventStream, HttpStatusCode.fromValue(status)) {
-                        for (frame in first.frames) writeFully(frame.encode().encodeToByteArray())
-                        flush()
-                        while (stream?.completed != true) {
-                            val frame = runInterruptible(Dispatchers.IO) { parser.read() } ?: break
-                            usage = usage.merge(usageFrom(frame))
-                            val outgoing = stream?.consume(frame) ?: listOf(frame)
-                            for (event in outgoing) writeFully(event.encode().encodeToByteArray())
-                            if (outgoing.isNotEmpty()) flush()
+                    try {
+                        val parser = SseReader(source)
+                        val stream = if (route == candidate.route) {
+                            null
+                        } else {
+                            val includeChatUsage = if (route == RelayRoute.CHAT) {
+                                payload.body.obj("stream_options")?.bool("include_usage") == true
+                            } else {
+                                true
+                            }
+                            streamTranslation(candidate.route, route, includeChatUsage)
                         }
-                        if (stream != null && !stream.completed) {
-                            for (event in stream.end()) writeFully(event.encode().encodeToByteArray())
+                        val first = readFirst(parser, stream)
+                        usage = usage.merge(first.usage)
+                        committed = true
+                        lease.bind(payload.affinity)
+                        call.respondBytesWriter(ContentType.Text.EventStream, HttpStatusCode.fromValue(status)) {
+                            for (frame in first.frames) writeFully(frame.encode().encodeToByteArray())
                             flush()
-                            if (!stream.completed) throw IOException("Upstream stream ended early")
+                            while (stream?.completed != true) {
+                                val frame = runInterruptible(Dispatchers.IO) { parser.read() } ?: break
+                                usage = usage.merge(usageFrom(frame))
+                                val outgoing = stream?.consume(frame) ?: listOf(frame)
+                                for (event in outgoing) writeFully(event.encode().encodeToByteArray())
+                                if (outgoing.isNotEmpty()) flush()
+                            }
+                            if (stream != null && !stream.completed) {
+                                for (event in stream.end()) writeFully(event.encode().encodeToByteArray())
+                                flush()
+                                if (!stream.completed) throw IOException("Upstream stream ended early")
+                            }
                         }
+                    } finally {
+                        cancelHandle.dispose()
                     }
                 } else {
                     val upstreamBody = runInterruptible(Dispatchers.IO) {
                         if (source.request(MAX_RESPONSE_BYTES + 1)) throw IOException("Upstream response too large")
-                        parseObject(source.readUtf8())
+                        try {
+                            parseObject(source.readUtf8())
+                        } catch (err: UnsupportedTranslation) {
+                            lease.coolDown(DEFAULT_COOLDOWN_MS)
+                            throw err
+                        }
                     }
                     usage = Usage.from(upstreamBody)
                     val result = translator.response(candidate.route, route, upstreamBody)
@@ -358,9 +426,10 @@ class RelayServer(
         } catch (error: UnsupportedTranslation) {
             status = 502
             if (committed) throw IOException("Upstream stream cannot be converted", error)
-            return Failure(status, "Upstream response is incompatible with this route", true)
+            return Failure(status, "Upstream response is incompatible with this route", true, excludeRouteOnly = true)
         } catch (error: CancellationException) {
             status = 499
+            upstreamCall.cancel()
             throw error
         } finally {
             val log = RelayLog(
@@ -443,7 +512,7 @@ class RelayServer(
     }
 
     private fun parseGemini(operation: String?): Pair<String, Boolean> {
-        require(operation != null)
+        require(operation != null && ':' in operation)
         val model = operation.substringBeforeLast(':')
         require(model.isNotBlank() && '/' !in model)
         val streaming = when (operation.substringAfterLast(':')) {
@@ -454,11 +523,28 @@ class RelayServer(
         return model to streaming
     }
 
-    private fun cooldown(response: Response): Long =
-        response.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 3600)?.times(1000) ?: DEFAULT_COOLDOWN_MS
+    private fun cooldown(response: Response): Long {
+        val header = response.header("Retry-After")?.trim() ?: return DEFAULT_COOLDOWN_MS
+        header.toDoubleOrNull()?.let { seconds ->
+            return (seconds * 1000).toLong().coerceIn(1_000L, 3_600_000L)
+        }
+        val until = runCatching {
+            ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()
+        }.getOrNull()
+        if (until != null) {
+            val delta = Duration.between(java.time.Instant.now(), until).toMillis()
+            if (delta > 0L) return delta.coerceIn(1_000L, 3_600_000L)
+        }
+        return DEFAULT_COOLDOWN_MS
+    }
 
     private data class FirstFrames(val frames: List<SseFrame>, val usage: Usage)
-    private data class Failure(val code: Int, val message: String, val retry: Boolean = false)
+    private data class Failure(
+        val code: Int,
+        val message: String,
+        val retry: Boolean = false,
+        val excludeRouteOnly: Boolean = false,
+    )
     private data class RelayPayload(
         val body: JsonObject,
         val alias: String,
@@ -475,5 +561,6 @@ class RelayServer(
         const val MAX_ERROR_BYTES = 64L * 1024
         const val MAX_ATTEMPTS = 4
         const val DEFAULT_COOLDOWN_MS = 30_000L
+        const val AUTH_COOLDOWN_MS = 300_000L
     }
 }

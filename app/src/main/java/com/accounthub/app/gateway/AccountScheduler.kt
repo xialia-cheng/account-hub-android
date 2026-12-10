@@ -76,13 +76,18 @@ class AccountScheduler(
         cooldowns.clear()
     }
 
+    fun forgetAccount(accountId: String) = synchronized(lock) {
+        cooldowns.remove(accountId)
+        lastUsedOrder.remove(accountId)
+    }
+
     inner class Lease internal constructor(val candidate: Candidate) : AutoCloseable {
         private val id = candidate.account.id
         private var closed = false
 
         fun bind(affinity: Affinity?) = synchronized(lock) {
             if (!closed && affinity != null) {
-                sticky[affinity] = Binding(id, clock() + stickyTtlMs)
+                sticky[affinity] = Binding(id, saturatingAdd(clock(), stickyTtlMs))
                 while (sticky.size > stickyLimit) {
                     sticky.remove(sticky.entries.first().key)
                 }
@@ -91,17 +96,23 @@ class AccountScheduler(
 
         fun coolDown(durationMs: Long) = synchronized(lock) {
             if (!closed) {
-                cooldowns[id] = maxOf(cooldowns[id] ?: Long.MIN_VALUE, clock() + durationMs.coerceIn(1, 3_600_000))
+                cooldowns[id] = maxOf(
+                    cooldowns[id] ?: Long.MIN_VALUE,
+                    saturatingAdd(clock(), durationMs.coerceIn(1, 3_600_000)),
+                )
             }
         }
 
         override fun close() {
             synchronized(lock) {
                 if (closed) return
-                val count = inflight.getValue(id) - 1
-                if (count == 0) inflight.remove(id) else inflight[id] = count
+                val count = (inflight[id] ?: 0) - 1
+                if (count <= 0) inflight.remove(id) else inflight[id] = count
                 closed = true
             }
         }
+
+        private fun saturatingAdd(base: Long, delta: Long): Long =
+            if (base > 0L && delta > Long.MAX_VALUE - base) Long.MAX_VALUE else base + delta
     }
 }

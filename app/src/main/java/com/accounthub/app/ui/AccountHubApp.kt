@@ -1,16 +1,23 @@
 package com.accounthub.app.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -37,10 +44,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.ui.components.HubDestination
@@ -60,10 +69,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private class MimeAwareCreateDocument : ActivityResultContracts.CreateDocument("application/octet-stream") {
+    override fun createIntent(context: Context, input: String): Intent {
+        val mime = when {
+            input.endsWith(".json", ignoreCase = true) -> "application/json"
+            input.endsWith(".toml", ignoreCase = true) -> "application/toml"
+            input.endsWith(".sh", ignoreCase = true) -> "application/x-sh"
+            else -> "text/plain"
+        }
+        return super.createIntent(context, input).setType(mime)
+    }
+}
+
 @Composable
 fun AccountHubApp(hub: AccountHubViewModel) {
     val state by hub.state.collectAsStateWithLifecycle()
     val updateState by hub.updateState.collectAsStateWithLifecycle()
+    val mailboxStates by hub.mailboxStates.collectAsStateWithLifecycle()
+    val mailDetailState by hub.mailDetailState.collectAsStateWithLifecycle()
     val presetsById = remember(hub.presets) { hub.presets.associateBy { it.id } }
 
     val context = LocalContext.current
@@ -72,18 +95,23 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val pageStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
-    var destination by remember { mutableStateOf(HubDestination.ACCOUNTS) }
-    var searchExpanded by remember { mutableStateOf(false) }
+    var destination by rememberSaveable { mutableStateOf(HubDestination.ACCOUNTS) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
 
     var showEditor by remember { mutableStateOf(false) }
     var showAllGuidesDialog by remember { mutableStateOf(false) }
-    var selectedInboxAccountId by remember { mutableStateOf<String?>(null) }
+    var selectedInboxAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var manualQuotaAccount by remember { mutableStateOf<Account?>(null) }
     var totpAccount by remember { mutableStateOf<Account?>(null) }
     var balanceEstimateAccount by remember { mutableStateOf<Account?>(null) }
-    var pendingOAuthAccountId by remember { mutableStateOf<String?>(null) }
-    var pendingExportContent by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingOAuthAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingExportName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingExportText by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
 
     val oauthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -102,21 +130,23 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     }
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/plain"),
+        contract = MimeAwareCreateDocument(),
     ) { uri ->
-        val exportItem = pendingExportContent
-        pendingExportContent = null
-        if (uri != null && exportItem != null) {
+        val exportName = pendingExportName
+        val exportBody = pendingExportText
+        pendingExportName = null
+        pendingExportText = null
+        if (uri != null && exportName != null && exportBody != null) {
             scope.launch {
                 val outcome = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { stream ->
-                            stream.write(exportItem.second.toByteArray(Charsets.UTF_8))
+                            stream.write(exportBody.toByteArray(Charsets.UTF_8))
                         } ?: error("无法写入目标文件")
                     }
                 }
                 if (outcome.isSuccess) haptics.confirm()
-                val msg = if (outcome.isSuccess) "已保存 ${exportItem.first}" else "保存失败：${outcome.exceptionOrNull()?.message}"
+                val msg = if (outcome.isSuccess) "已保存 $exportName" else "保存失败：${outcome.exceptionOrNull()?.message}"
                 snackbarHostState.showSnackbar(msg)
             }
         }
@@ -133,18 +163,48 @@ fun AccountHubApp(hub: AccountHubViewModel) {
         destination = HubDestination.ACCOUNTS
     }
 
-    fun copyToClipboard(label: String, text: String) {
+    BackHandler(enabled = searchExpanded) {
+        haptics.click()
+        searchExpanded = false
+        hub.setSearch("")
+    }
+
+    fun copyToClipboard(label: String, text: String, sensitive: Boolean = false) {
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        manager?.setPrimaryClip(ClipData.newPlainText(label, text))
+        val clip = ClipData.newPlainText(label, text).apply {
+            if (sensitive) {
+                val extraKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ClipDescription.EXTRA_IS_SENSITIVE
+                } else {
+                    "android.content.extra.IS_SENSITIVE"
+                }
+                description.extras = PersistableBundle().apply { putBoolean(extraKey, true) }
+            }
+        }
+        manager?.setPrimaryClip(clip)
         haptics.confirm()
         scope.launch { snackbarHostState.showSnackbar("已复制 $label") }
     }
 
     fun openConsole(url: String) {
-        runCatching {
-            CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
-        }.onFailure {
-            scope.launch { snackbarHostState.showSnackbar("无法打开浏览器：$url") }
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("http://", ignoreCase = true)) {
+            scope.launch { snackbarHostState.showSnackbar("无效的链接协议") }
+            return
+        }
+        val uri = Uri.parse(trimmed)
+        val openedCustomTab = runCatching {
+            CustomTabsIntent.Builder().build().launchUrl(context, uri)
+        }.isSuccess
+        if (!openedCustomTab) {
+            runCatching {
+                val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+            }.onFailure {
+                scope.launch { snackbarHostState.showSnackbar("无法打开浏览器：$trimmed") }
+            }
         }
     }
 
@@ -153,12 +213,17 @@ fun AccountHubApp(hub: AccountHubViewModel) {
         fontScale = state.fontScale,
     ) {
         val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-        LaunchedEffect(hub.presets, isDarkSurface) {
-            com.accounthub.app.ui.components.prewarmBrandIcons(
-                context = context,
-                presetIds = hub.presets.map { it.id },
-                isDarkSurface = isDarkSurface,
-            )
+        val usedPresetIds = remember(state.allAccounts) {
+            state.allAccounts.map { it.presetId }.distinct()
+        }
+        LaunchedEffect(usedPresetIds, isDarkSurface) {
+            if (usedPresetIds.isNotEmpty()) {
+                com.accounthub.app.ui.components.prewarmBrandIcons(
+                    context = context,
+                    presetIds = usedPresetIds,
+                    isDarkSurface = isDarkSurface,
+                )
+            }
         }
 
         val emailAccounts = remember(state.allAccounts) {
@@ -286,7 +351,17 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     badge = state.runningRelayPort?.let { ":$it" },
                     onClick = {
                         val running = state.runningRelayPort != null
-                        hub.setRelay(!running, state.runningRelayPort ?: 18765)
+                        val targetPort = state.runningRelayPort ?: state.savedRelayPort
+                        if (!running && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                        hub.setRelay(!running, targetPort)
                     },
                 ),
                 com.accounthub.app.ui.components.TopMenuEntry(
@@ -295,7 +370,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     icon = androidx.compose.material.icons.Icons.Rounded.Key,
                     onClick = {
                         scope.launch {
-                            copyToClipboard("POCKET_RELAY_TOKEN", hub.relayToken())
+                            copyToClipboard("POCKET_RELAY_TOKEN", hub.relayToken(), sensitive = true)
                         }
                     },
                 ),
@@ -356,7 +431,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                         if (!searchExpanded) hub.setSearch("")
                     },
                     onSearchQueryChange = hub::setSearch,
-                    isBusy = state.probingAccountId != null,
+                    isBusy = state.probingAccountIds.isNotEmpty(),
                 )
             },
             bottomBar = {
@@ -389,7 +464,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 targetState = destination,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .imePadding(),
                 transitionSpec = {
                     val isForward = targetState.ordinal >= initialState.ordinal
                     HubMotion.hubPageTransition(isForward)
@@ -437,17 +513,20 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 selectedInboxAccountId = account.id
                                 destination = HubDestination.INBOX
                             },
-                            onCopyEmail = { email -> copyToClipboard("邮箱地址", email) },
+                            onCopyEmail = { email -> copyToClipboard("邮箱地址", email, sensitive = false) },
                         )
 
                         HubDestination.INBOX -> InboxScreen(
                             accounts = state.allAccounts,
                             presetsById = presetsById,
-                            onFetchInbox = hub::inbox,
-                            onFetchMailDetail = hub::mailDetail,
-                            onSetMailSeen = hub::setMailSeen,
-                            onDeleteMail = hub::deleteMail,
-                            onFetchCapacity = hub::mailCapacity,
+                            mailboxStates = mailboxStates,
+                            mailDetailState = mailDetailState,
+                            onRefreshMailbox = hub::refreshMailbox,
+                            onFetchCapacity = hub::fetchMailCapacity,
+                            onOpenMailDetail = hub::openMailDetail,
+                            onCloseMailDetail = hub::closeMailDetail,
+                            onToggleMailSeen = hub::toggleMailSeen,
+                            onDeleteMail = hub::deleteMailAndUpdate,
                             onSendMail = hub::sendMail,
                             onStartOAuth = { accountId, config ->
                                 scope.launch {
@@ -480,7 +559,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 onClearCooldown = hub::clearRelayCooldown,
                                 onCopyText = ::copyToClipboard,
                                 onSaveConfigFile = { filename, text ->
-                                    pendingExportContent = filename to text
+                                    pendingExportName = filename
+                                    pendingExportText = text
                                     createDocumentLauncher.launch(filename)
                                 },
                             )
@@ -500,15 +580,24 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             onInstallApk = { apkPath ->
                                 val apkFile = java.io.File(apkPath)
                                 if (!apkFile.isFile) {
+                                    (updateState as? com.accounthub.app.update.UpdateState.ReadyToInstall)?.let { ready ->
+                                        hub.resetUpdateToAvailable(ready.release)
+                                    }
                                     scope.launch { snackbarHostState.showSnackbar("安装包不存在，请重新下载") }
                                 } else if (!com.accounthub.app.update.AppUpdater.canRequestPackageInstalls(context)) {
-                                    runCatching {
+                                    val started = runCatching {
                                         context.startActivity(
                                             com.accounthub.app.update.AppUpdater.buildInstallPermissionIntent(context),
                                         )
                                     }
                                     scope.launch {
-                                        snackbarHostState.showSnackbar("请先开启「允许安装未知应用」，返回后再次点击立即安装")
+                                        if (started.isSuccess) {
+                                            snackbarHostState.showSnackbar("请先开启「允许安装未知应用」，返回后再次点击立即安装")
+                                        } else {
+                                            snackbarHostState.showSnackbar(
+                                                "无法打开系统安装权限设置：${started.exceptionOrNull()?.message ?: "请手动前往系统设置开启"}",
+                                            )
+                                        }
                                     }
                                 } else {
                                     runCatching {
@@ -566,7 +655,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
             TotpDialog(
                 account = account,
                 onGenerateTotp = hub::generateTotp,
-                onCopy = { code -> copyToClipboard("验证码", code) },
+                onCopy = { code -> copyToClipboard("验证码", code, sensitive = true) },
                 onDismiss = { totpAccount = null },
             )
         }

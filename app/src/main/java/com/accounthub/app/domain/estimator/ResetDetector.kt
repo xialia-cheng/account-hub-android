@@ -22,10 +22,14 @@ object ResetDetector {
         val current = project(previous, now)
         val percent = observed.percent.coerceIn(0, 100)
         val officialReset = observed.resetAtEpochMs?.takeIf { it > 0 }
-        val jumped = previous.lastObservedPercent?.let { percent > it } ?: false
+        val previousPercent = previous.lastObservedPercent ?: previous.percent
+        val jumped = percent > previousPercent
         val period = observed.periodMs ?: previous.periodMs
+        val passedReset = previous.periodMs == null && previous.resetAtEpochMs != null && previous.resetAtEpochMs in 1..now
         val nextReset = officialReset ?: if (jumped && !current.justReset && period != null && period > 0) {
             now + period.coerceAtMost(Long.MAX_VALUE - now)
+        } else if (passedReset) {
+            null
         } else {
             current.resetAtEpochMs
         }
@@ -33,7 +37,7 @@ object ResetDetector {
             percent = percent,
             resetAtEpochMs = nextReset,
             lastObservedPercent = percent,
-            justReset = current.justReset && current.resetAtEpochMs != previous.resetAtEpochMs || jumped,
+            justReset = (current.justReset && current.resetAtEpochMs != previous.resetAtEpochMs) || jumped || passedReset,
             confidenceSource = QuotaSource.LIVE,
             periodMs = period,
             modelId = observed.modelId ?: previous.modelId,

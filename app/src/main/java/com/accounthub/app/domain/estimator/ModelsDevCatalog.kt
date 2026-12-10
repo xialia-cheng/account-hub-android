@@ -1,7 +1,6 @@
 package com.accounthub.app.domain.estimator
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
+import com.accounthub.app.util.awaitResponse
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -24,18 +23,16 @@ internal class ModelsDevCatalog(
         catalog?.let { TokenRunwayEstimator.modelsDevRate(it.json, provider, model) }
     }
 
-    private suspend fun fetch(): JsonObject? = runInterruptible(Dispatchers.IO) {
-        try {
-            val request = Request.Builder().url("https://models.dev/api.json").header("Accept", "application/json").build()
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val source = response.body?.source() ?: return@use null
-                if (source.request(MAX_CATALOG_BYTES + 1)) return@use null
-                runCatching { Json.parseToJsonElement(source.readUtf8()) as? JsonObject }.getOrNull()
-            }
-        } catch (_: IOException) {
-            null
+    private suspend fun fetch(): JsonObject? = try {
+        val request = Request.Builder().url("https://models.dev/api.json").header("Accept", "application/json").build()
+        http.newCall(request).awaitResponse().use { response ->
+            if (!response.isSuccessful) return@use null
+            val source = response.body?.source() ?: return@use null
+            if (source.request(MAX_CATALOG_BYTES + 1)) return@use null
+            runCatching { Json.parseToJsonElement(source.readUtf8()) as? JsonObject }.getOrNull()
         }
+    } catch (_: IOException) {
+        null
     }
 
     private data class Snapshot(val json: JsonObject, val fetchedAt: Long)

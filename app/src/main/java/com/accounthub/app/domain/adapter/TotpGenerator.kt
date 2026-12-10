@@ -29,8 +29,8 @@ object TotpGenerator {
 
     private fun decodeBase32(secret: String): ByteArray {
         val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-        val value = secret.filterNot(Char::isWhitespace).uppercase(Locale.ROOT).trimEnd('=')
-        require(value.length % 8 in setOf(0, 2, 4, 5, 7)) { "Invalid Base32 length" }
+        val value = secret.filterNot { it.isWhitespace() || it == '-' }.uppercase(Locale.ROOT).trimEnd('=')
+        require(value.isNotEmpty()) { "Empty Base32 secret" }
         val decoded = ByteArray(value.length * 5 / 8)
         var bits = 0
         var index = 0
@@ -46,7 +46,7 @@ object TotpGenerator {
                 buffer = buffer and ((1 shl bits) - 1)
             }
         }
-        require(decoded.isNotEmpty() && buffer == 0) { "Invalid Base32 secret" }
+        require(decoded.isNotEmpty()) { "Invalid Base32 secret" }
         return decoded
     }
 }

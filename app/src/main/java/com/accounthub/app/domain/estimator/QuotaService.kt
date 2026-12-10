@@ -34,11 +34,12 @@ class QuotaService(
         } else {
             error("Configure the account API URL and key first")
         }
-        repository.updateQuotas(id, startedAt) { current ->
+        val completedAt = maxOf(startedAt, clock())
+        repository.updateQuotas(id, completedAt) { current ->
             if (!sameProbeSettings(account, current) || repository.credentials(id)?.apiKey != key) {
                 return@updateQuotas null
             }
-            mergeWindows(current, outcome.windows, startedAt)
+            mergeWindows(current, outcome.windows, completedAt)
         }
         val after = repository.findWithCredentials(id)
         check(after != null && sameProbeSettings(account, after.first) && after.second.apiKey == key) {

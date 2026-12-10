@@ -26,9 +26,11 @@ import com.accounthub.app.domain.model.GroupBy
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.gateway.RelayForegroundService
+import com.accounthub.app.util.awaitResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,13 +41,11 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.Proxy
 import java.util.UUID
@@ -65,6 +65,25 @@ data class RelaySelfTestResult(
 )
 
 @androidx.compose.runtime.Immutable
+data class MailboxUiState(
+    val items: List<com.accounthub.app.domain.adapter.MailHeader> = emptyList(),
+    val cursor: com.accounthub.app.domain.adapter.MailCursor? = null,
+    val capacities: List<com.accounthub.app.domain.adapter.MailCapacity> = emptyList(),
+    val loading: Boolean = false,
+    val loadedOnce: Boolean = false,
+    val error: String? = null,
+)
+
+@androidx.compose.runtime.Immutable
+data class MailDetailSheetState(
+    val accountId: String,
+    val header: com.accounthub.app.domain.adapter.MailHeader,
+    val loading: Boolean = true,
+    val detail: com.accounthub.app.domain.adapter.MailDetail? = null,
+    val error: String? = null,
+)
+
+@androidx.compose.runtime.Immutable
 data class AccountHubUiState(
     val accounts: List<Account> = emptyList(),
     val allAccounts: List<Account> = emptyList(),
@@ -80,9 +99,13 @@ data class AccountHubUiState(
     val fontScale: FontScale = FontScale.DEFAULT,
     val theme: ThemePreference = ThemePreference.SYSTEM,
     val probingAccountId: String? = null,
+    val probingAccountIds: Set<String> = emptySet(),
+    val lastProbeDiscoverModels: Map<String, Boolean> = emptyMap(),
     val quotaResults: Map<String, QuotaProbeResult> = emptyMap(),
     val probeErrors: Map<String, String> = emptyMap(),
     val runningRelayPort: Int? = null,
+    val savedRelayPort: Int = 18765,
+    val relayForegroundWarning: String? = null,
     val hasGithubUpdateToken: Boolean = false,
     val clockNowMs: Long = System.currentTimeMillis(),
     val message: String? = null,
@@ -94,10 +117,22 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         com.accounthub.app.update.UpdateState.Idle,
     )
     val updateState: StateFlow<com.accounthub.app.update.UpdateState> = _updateState
-    private val relayLock = Mutex()
-    private var probeJob: Job? = null
+    private val _mailboxStates = MutableStateFlow<Map<String, MailboxUiState>>(emptyMap())
+    val mailboxStates: StateFlow<Map<String, MailboxUiState>> = _mailboxStates
+    private val _mailDetailState = MutableStateFlow<MailDetailSheetState?>(null)
+    val mailDetailState: StateFlow<MailDetailSheetState?> = _mailDetailState
+    private val mailDetailCache = object : LinkedHashMap<Pair<String, Long>, com.accounthub.app.domain.adapter.MailDetail>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<Pair<String, Long>, com.accounthub.app.domain.adapter.MailDetail>?,
+        ): Boolean = size > 8
+    }
+    private val mailDetailCacheLock = Any()
+    private val relayLock = app.relayLock
+    private val probeJobs = mutableMapOf<String, Job>()
+    private val inboxJobs = mutableMapOf<String, Job>()
+    private var mailDetailJob: Job? = null
     private var updateJob: Job? = null
-    private val loopbackHttp = OkHttpClient.Builder()
+    private val loopbackHttp = app.httpClient.newBuilder()
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
@@ -120,8 +155,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             app.repository.credentialPresence,
             app.preferences.values,
             selection,
-            clock,
-        ) { accounts, presence, preferences, selected, now ->
+            combine(app.relay.runningPortFlow, clock) { port, now -> port to now },
+        ) { accounts, presence, preferences, selected, (runningPort, now) ->
             val projectedAll = accounts.map { acc ->
                 acc.copy(quotas = acc.quotas.map { window -> ResetDetector.project(window, now) })
             }
@@ -149,7 +184,6 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                         .any { value -> value.contains(query, ignoreCase = true) }
                 }
                 .toList()
-            val runningPort = app.relay.runningPort
             selected.copy(
                 accounts = visible,
                 allAccounts = projectedAll,
@@ -158,9 +192,11 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 availableCustomGroups = customGroups,
                 customGroupFilter = activeGroup,
                 providerFilter = provider,
+                probingAccountId = selected.probingAccountIds.firstOrNull(),
                 fontScale = preferences.fontScale,
                 theme = preferences.theme,
                 runningRelayPort = runningPort,
+                savedRelayPort = preferences.relayPort,
                 hasGithubUpdateToken = preferences.hasGithubUpdateToken,
                 clockNowMs = now,
             )
@@ -174,6 +210,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         checkForUpdates(silent = true)
     }
 
+    private val updateGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
     fun setGithubUpdateToken(raw: String) {
         operation("无法保存 GitHub Token") {
             app.preferences.setGithubUpdateToken(raw)
@@ -183,75 +221,95 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
 
     fun checkForUpdates(silent: Boolean = false) {
         if (_updateState.value is com.accounthub.app.update.UpdateState.Downloading) return
-        updateJob?.cancel()
+        val previous = updateJob
+        val generation = updateGeneration.incrementAndGet()
         updateJob = viewModelScope.launch {
+            previous?.cancelAndJoin()
+            if (updateGeneration.get() != generation) return@launch
             if (!silent) {
                 _updateState.value = com.accounthub.app.update.UpdateState.Checking
             }
             val token = app.preferences.githubUpdateToken()
-            runCatching { com.accounthub.app.update.AppUpdater.fetchLatestRelease(githubToken = token) }
-                .onSuccess { release ->
-                    val newer = com.accounthub.app.update.isNewerRelease(
-                        remoteTag = release.tagName,
-                        currentVersionCode = com.accounthub.app.BuildConfig.VERSION_CODE,
-                        currentVersionName = com.accounthub.app.BuildConfig.VERSION_NAME,
+            com.accounthub.app.util.runSuspendCatching {
+                com.accounthub.app.update.AppUpdater.fetchLatestRelease(githubToken = token)
+            }.onSuccess { release ->
+                if (updateGeneration.get() != generation) return@onSuccess
+                val newer = com.accounthub.app.update.isNewerRelease(
+                    remoteTag = release.tagName,
+                    currentVersionCode = com.accounthub.app.BuildConfig.VERSION_CODE,
+                    currentVersionName = com.accounthub.app.BuildConfig.VERSION_NAME,
+                )
+                _updateState.value = if (newer) {
+                    com.accounthub.app.update.UpdateState.Available(release)
+                } else {
+                    com.accounthub.app.update.UpdateState.UpToDate(System.currentTimeMillis())
+                }
+            }.onFailure { err ->
+                if (updateGeneration.get() != generation) return@onFailure
+                if (!silent) {
+                    _updateState.value = com.accounthub.app.update.UpdateState.Error(
+                        message = err.message ?: "无法连接 GitHub Releases，请检查网络",
                     )
-                    _updateState.value = if (newer) {
-                        com.accounthub.app.update.UpdateState.Available(release)
-                    } else {
-                        com.accounthub.app.update.UpdateState.UpToDate(System.currentTimeMillis())
-                    }
                 }
-                .onFailure { err ->
-                    if (err is CancellationException) throw err
-                    if (!silent) {
-                        _updateState.value = com.accounthub.app.update.UpdateState.Error(
-                            message = err.message ?: "无法连接 GitHub Releases，请检查网络",
-                        )
-                    }
-                }
+            }
         }
     }
 
     fun downloadUpdate(release: com.accounthub.app.update.UpdateReleaseInfo) {
-        updateJob?.cancel()
+        val previous = updateJob
+        val generation = updateGeneration.incrementAndGet()
         updateJob = viewModelScope.launch {
+            previous?.cancelAndJoin()
+            if (updateGeneration.get() != generation) return@launch
             _updateState.value = com.accounthub.app.update.UpdateState.Downloading(
                 release = release,
                 downloadedBytes = 0L,
                 totalBytes = release.apkSizeBytes,
             )
             val token = app.preferences.githubUpdateToken()
-            runCatching {
+            com.accounthub.app.util.runSuspendCatching {
                 com.accounthub.app.update.AppUpdater.downloadApk(app, release, githubToken = token) { downloaded, total ->
-                    _updateState.value = com.accounthub.app.update.UpdateState.Downloading(
-                        release = release,
-                        downloadedBytes = downloaded,
-                        totalBytes = total,
-                    )
+                    if (updateGeneration.get() == generation) {
+                        _updateState.value = com.accounthub.app.update.UpdateState.Downloading(
+                            release = release,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                        )
+                    }
                 }
             }.onSuccess { apkFile ->
-                _updateState.value = com.accounthub.app.update.UpdateState.ReadyToInstall(
-                    release = release,
-                    apkPath = apkFile.absolutePath,
-                )
+                if (updateGeneration.get() == generation) {
+                    _updateState.value = com.accounthub.app.update.UpdateState.ReadyToInstall(
+                        release = release,
+                        apkPath = apkFile.absolutePath,
+                    )
+                }
             }.onFailure { err ->
-                if (err is CancellationException) throw err
-                _updateState.value = com.accounthub.app.update.UpdateState.Error(
-                    message = err.message ?: "安装包下载中断，请重试",
-                    release = release,
-                )
+                if (updateGeneration.get() == generation) {
+                    _updateState.value = com.accounthub.app.update.UpdateState.Error(
+                        message = err.message ?: "安装包下载中断，请重试",
+                        release = release,
+                    )
+                }
             }
         }
     }
 
     fun cancelUpdateDownload() {
         val current = _updateState.value
+        updateGeneration.incrementAndGet()
         updateJob?.cancel()
         updateJob = null
         if (current is com.accounthub.app.update.UpdateState.Downloading) {
             _updateState.value = com.accounthub.app.update.UpdateState.Available(current.release)
         }
+    }
+
+    fun resetUpdateToAvailable(release: com.accounthub.app.update.UpdateReleaseInfo) {
+        updateGeneration.incrementAndGet()
+        updateJob?.cancel()
+        updateJob = null
+        _updateState.value = com.accounthub.app.update.UpdateState.Available(release)
     }
 
     fun newAccount(preset: ProviderPreset, title: String): Account = Account(
@@ -297,9 +355,22 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         }
 
     fun delete(id: String) = operation("无法删除账号") {
+        probeJobs.remove(id)?.cancel()
+        inboxJobs.remove(id)?.cancel()
+        if (_mailDetailState.value?.accountId == id) {
+            closeMailDetail()
+        }
+        _mailboxStates.update { it - id }
+        synchronized(mailDetailCacheLock) {
+            mailDetailCache.keys.removeAll { it.first == id }
+        }
+        app.relay.removeAccountState(id)
+        app.auth.cancel(id)
         app.repository.delete(id)
         selection.update {
             it.copy(
+                probingAccountIds = it.probingAccountIds - id,
+                lastProbeDiscoverModels = it.lastProbeDiscoverModels - id,
                 quotaResults = it.quotaResults - id,
                 probeErrors = it.probeErrors - id,
             )
@@ -307,9 +378,15 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     }
 
     fun probe(id: String, discoverModels: Boolean = false) {
-        if (probeJob?.isActive == true) return
-        probeJob = viewModelScope.launch {
-            selection.update { it.copy(probingAccountId = id, probeErrors = it.probeErrors - id) }
+        if (probeJobs[id]?.isActive == true) return
+        val job = viewModelScope.launch {
+            selection.update {
+                it.copy(
+                    probingAccountIds = it.probingAccountIds + id,
+                    lastProbeDiscoverModels = it.lastProbeDiscoverModels + (id to discoverModels),
+                    probeErrors = it.probeErrors - id,
+                )
+            }
             try {
                 val result = app.quota.probe(id, discoverModels)
                 if (app.repository.find(id) != null) {
@@ -319,7 +396,16 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                val reason = error.message?.takeIf(String::isNotBlank) ?: "查额失败，请检查账号设置与网络"
+                val rawMsg = error.message.orEmpty()
+                val reason = when {
+                    error is IllegalArgumentException && (
+                        rawMsg.contains("Unexpected char", ignoreCase = true) ||
+                            rawMsg.contains("header", ignoreCase = true) ||
+                            rawMsg.contains("非法字符")
+                        ) -> "API Key 包含非法字符或换行，请在编辑账号中重新粘贴"
+                    rawMsg.isNotBlank() -> rawMsg
+                    else -> "查额失败，请检查账号设置与网络"
+                }
                 selection.update {
                     it.copy(
                         probeErrors = it.probeErrors + (id to reason),
@@ -327,16 +413,29 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                     )
                 }
             } finally {
-                selection.update { it.copy(probingAccountId = null) }
+                val self = coroutineContext[kotlinx.coroutines.Job]
+                if (probeJobs[id] === self) {
+                    probeJobs.remove(id)
+                }
+                selection.update { it.copy(probingAccountIds = it.probingAccountIds - id) }
             }
         }
+        probeJobs[id] = job
     }
 
     suspend fun authorizationIntent(id: String, configuration: OAuthConfiguration): Intent =
         app.auth.authorizationIntent(id, configuration)
 
-    fun finishAuthorization(id: String, intent: Intent) = operation("授权未完成，请重试") {
-        app.auth.finish(id, intent)
+    fun finishAuthorization(id: String, intent: Intent) {
+        viewModelScope.launch {
+            com.accounthub.app.util.runSuspendCatching {
+                app.auth.finish(id, intent)
+            }.onSuccess {
+                selection.update { it.copy(message = "OAuth 授权成功") }
+            }.onFailure { err ->
+                selection.update { it.copy(message = err.message ?: "授权未完成，请重试") }
+            }
+        }
     }
 
     fun cancelAuthorization(id: String) = app.auth.cancel(id)
@@ -375,6 +474,219 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         return TotpGenerator.generate(secret, nowSeconds)
     }
 
+    fun refreshMailbox(accountId: String, fullReload: Boolean = false) {
+        inboxJobs.remove(accountId)?.cancel()
+        val job = viewModelScope.launch {
+            var cursorToFetch: MailCursor? = null
+            _mailboxStates.update { map ->
+                val cur = map[accountId] ?: MailboxUiState()
+                cursorToFetch = if (fullReload) null else cur.cursor
+                map + (accountId to cur.copy(loading = true, error = null))
+            }
+            try {
+                com.accounthub.app.util.runSuspendCatching {
+                    inbox(accountId, cursorToFetch)
+                }.onSuccess { page ->
+                    _mailboxStates.update { map ->
+                        val cur = map[accountId] ?: MailboxUiState()
+                        val merged = if (fullReload || cur.cursor?.uidValidity != page.cursor.uidValidity) {
+                            page.items
+                        } else {
+                            (cur.items + page.items).associateBy { it.uid }.values.toList()
+                        }.sortedByDescending { it.uid }
+                        map + (
+                            accountId to cur.copy(
+                                items = merged,
+                                cursor = page.cursor,
+                                loading = false,
+                                loadedOnce = true,
+                                error = null,
+                            )
+                            )
+                    }
+                }.onFailure { err ->
+                    _mailboxStates.update { map ->
+                        val cur = map[accountId] ?: MailboxUiState()
+                        map + (
+                            accountId to cur.copy(
+                                loading = false,
+                                loadedOnce = true,
+                                error = err.message ?: "拉取邮件失败，请检查授权码或 OAuth 令牌",
+                            )
+                            )
+                    }
+                }
+            } finally {
+                val self = coroutineContext[kotlinx.coroutines.Job]
+                if (inboxJobs[accountId] === self) {
+                    inboxJobs.remove(accountId)
+                    _mailboxStates.update { map ->
+                        val cur = map[accountId]
+                        if (cur != null && cur.loading) map + (accountId to cur.copy(loading = false)) else map
+                    }
+                }
+            }
+        }
+        inboxJobs[accountId] = job
+    }
+
+    fun fetchMailCapacity(accountId: String) {
+        viewModelScope.launch {
+            _mailboxStates.update { map ->
+                val cur = map[accountId] ?: MailboxUiState()
+                map + (accountId to cur.copy(loading = true))
+            }
+            try {
+                com.accounthub.app.util.runSuspendCatching {
+                    mailCapacity(accountId)
+                }.onSuccess { caps ->
+                    _mailboxStates.update { map ->
+                        val cur = map[accountId] ?: MailboxUiState()
+                        map + (accountId to cur.copy(capacities = caps, loading = false, error = null))
+                    }
+                    if (caps.isEmpty()) {
+                        selection.update { it.copy(message = "该邮箱服务器未返回 IMAP QUOTA 容量信息") }
+                    }
+                }.onFailure { err ->
+                    _mailboxStates.update { map ->
+                        val cur = map[accountId] ?: MailboxUiState()
+                        map + (accountId to cur.copy(loading = false))
+                    }
+                    selection.update { it.copy(message = err.message ?: "查询邮箱容量失败") }
+                }
+            } finally {
+                if (inboxJobs[accountId]?.isActive != true) {
+                    _mailboxStates.update { map ->
+                        val cur = map[accountId]
+                        if (cur != null && cur.loading) map + (accountId to cur.copy(loading = false)) else map
+                    }
+                }
+            }
+        }
+    }
+
+    fun openMailDetail(
+        accountId: String,
+        header: com.accounthub.app.domain.adapter.MailHeader,
+        forceReload: Boolean = false,
+    ) {
+        mailDetailJob?.cancel()
+        mailDetailJob = null
+        val cached = if (forceReload) null else synchronized(mailDetailCacheLock) { mailDetailCache[accountId to header.uid] }
+        if (cached != null) {
+            _mailDetailState.value = MailDetailSheetState(
+                accountId = accountId,
+                header = header,
+                loading = false,
+                detail = cached,
+                error = null,
+            )
+            return
+        }
+        _mailDetailState.value = MailDetailSheetState(
+            accountId = accountId,
+            header = header,
+            loading = true,
+            detail = null,
+            error = null,
+        )
+        mailDetailJob = viewModelScope.launch {
+            com.accounthub.app.util.runSuspendCatching {
+                mailDetail(accountId, header.uid)
+            }.onSuccess { loaded ->
+                synchronized(mailDetailCacheLock) {
+                    mailDetailCache[accountId to header.uid] = loaded
+                }
+                val current = _mailDetailState.value
+                if (current != null && current.accountId == accountId && current.header.uid == header.uid) {
+                    _mailDetailState.value = MailDetailSheetState(
+                        accountId = accountId,
+                        header = header,
+                        loading = false,
+                        detail = loaded,
+                        error = null,
+                    )
+                }
+                if (loaded.isUnread) {
+                    viewModelScope.launch {
+                        toggleMailSeen(accountId, header.uid, targetSeen = true)
+                    }
+                }
+            }.onFailure { err ->
+                val current = _mailDetailState.value
+                if (current != null && current.accountId == accountId && current.header.uid == header.uid) {
+                    _mailDetailState.value = MailDetailSheetState(
+                        accountId = accountId,
+                        header = header,
+                        loading = false,
+                        detail = null,
+                        error = err.message ?: "读取邮件正文失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeMailDetail() {
+        mailDetailJob?.cancel()
+        mailDetailJob = null
+        _mailDetailState.value = null
+    }
+
+    suspend fun toggleMailSeen(accountId: String, uid: Long, targetSeen: Boolean): Result<Unit> {
+        fun applyLocalSeen(seen: Boolean) {
+            _mailboxStates.update { map ->
+                val cur = map[accountId] ?: return@update map
+                map + (
+                    accountId to cur.copy(
+                        items = cur.items.map { item ->
+                            if (item.uid == uid) item.copy(isUnread = !seen) else item
+                        },
+                    )
+                    )
+            }
+            synchronized(mailDetailCacheLock) {
+                mailDetailCache[accountId to uid]?.let { cached ->
+                    mailDetailCache[accountId to uid] = cached.copy(isUnread = !seen)
+                }
+            }
+            _mailDetailState.update { cur ->
+                if (cur != null && cur.accountId == accountId && cur.header.uid == uid) {
+                    cur.copy(
+                        header = cur.header.copy(isUnread = !seen),
+                        detail = cur.detail?.copy(isUnread = !seen),
+                    )
+                } else {
+                    cur
+                }
+            }
+        }
+
+        applyLocalSeen(targetSeen)
+        return com.accounthub.app.util.runSuspendCatching {
+            setMailSeen(accountId, uid, targetSeen)
+        }.onFailure {
+            applyLocalSeen(!targetSeen)
+        }
+    }
+
+    suspend fun deleteMailAndUpdate(accountId: String, uid: Long): Result<Unit> =
+        com.accounthub.app.util.runSuspendCatching {
+            deleteMail(accountId, uid)
+        }.onSuccess {
+            _mailboxStates.update { map ->
+                val cur = map[accountId] ?: return@update map
+                map + (accountId to cur.copy(items = cur.items.filterNot { it.uid == uid }))
+            }
+            synchronized(mailDetailCacheLock) {
+                mailDetailCache.remove(accountId to uid)
+            }
+            val current = _mailDetailState.value
+            if (current != null && current.accountId == accountId && current.header.uid == uid) {
+                closeMailDetail()
+            }
+        }
+
     suspend fun inbox(id: String, cursor: MailCursor? = null): MailPage {
         val connection = mailConnection(id)
         return app.mail.inbox(connection.preset, connection.credentials, cursor, oauthAccessToken = connection.token)
@@ -400,19 +712,41 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         return app.mail.capacity(connection.preset, connection.credentials, connection.token)
     }
 
-    suspend fun sendMail(id: String, recipients: List<String>, subject: String, body: String) {
+    suspend fun sendMail(
+        id: String,
+        recipients: List<String>,
+        subject: String,
+        body: String,
+        fromAddress: String? = null,
+        inReplyTo: String? = null,
+    ) {
         val connection = mailConnection(id)
-        app.mail.send(connection.preset, connection.credentials, recipients, subject, body, connection.token)
+        val resolvedFrom = fromAddress ?: connection.accountTitle.takeIf { '@' in it }
+        app.mail.send(
+            preset = connection.preset,
+            credentials = connection.credentials,
+            recipients = recipients,
+            subject = subject,
+            body = body,
+            oauthAccessToken = connection.token,
+            fromAddress = resolvedFrom,
+            inReplyTo = inReplyTo,
+        )
     }
 
     private suspend fun mailConnection(id: String): MailConnection {
         val (account, credentials) = app.repository.findWithCredentials(id) ?: error("Account missing")
         val mailPreset = presets.firstOrNull { it.id == account.presetId }?.mail ?: error("Mail protocol unavailable")
         val token = if (account.authType == AuthType.OAUTH2) app.auth.accessToken(id) else null
-        return MailConnection(mailPreset, credentials, token)
+        return MailConnection(mailPreset, credentials, token, account.title)
     }
 
-    private class MailConnection(val preset: MailPreset, val credentials: Credentials, val token: String?)
+    private class MailConnection(
+        val preset: MailPreset,
+        val credentials: Credentials,
+        val token: String?,
+        val accountTitle: String,
+    )
 
     fun setRelay(active: Boolean, port: Int = 18765) = operation("无法切换本地网关，请检查端口是否冲突") {
         updateRelay(active, port)
@@ -423,8 +757,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     suspend fun checkRelayHealth(port: Int): RelaySelfTestResult = withContext(Dispatchers.IO) {
         val token = app.preferences.relayToken()
         val origin = "http://127.0.0.1:$port"
-        val healthCode = runCatching {
-            loopbackHttp.newCall(Request.Builder().url("$origin/health").get().build()).execute().use { it.code }
+        val healthCode = com.accounthub.app.util.runSuspendCatching {
+            loopbackHttp.newCall(Request.Builder().url("$origin/health").get().build()).awaitResponse().use { it.code }
         }.getOrDefault(-1)
         val healthOk = healthCode in 200..299
         if (!healthOk) {
@@ -437,13 +771,13 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 detail = "无法访问 $origin/health，请确认本地网关已启动且端口未被占用。",
             )
         }
-        val modelsOutcome = runCatching {
+        val modelsOutcome = com.accounthub.app.util.runSuspendCatching {
             val req = Request.Builder()
                 .url("$origin/v1/models")
                 .header("Authorization", "Bearer $token")
                 .get()
                 .build()
-            loopbackHttp.newCall(req).execute().use { resp ->
+            loopbackHttp.newCall(req).awaitResponse().use { resp ->
                 val bodyText = resp.body?.string().orEmpty()
                 val count = runCatching {
                     val root = Json.parseToJsonElement(bodyText) as? JsonObject
@@ -478,21 +812,63 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         require(port in 1024..65535)
         val oldPort = app.relay.runningPort
         if (oldPort == port && active) {
-            selection.update { it.copy(runningRelayPort = oldPort) }
-            RelayForegroundService.start(app, oldPort)
+            val fgsWarning = if (RelayForegroundService.start(app, oldPort).isFailure) {
+                "后台保活通知启动受限，请允许通知权限以防后台冻结"
+            } else {
+                null
+            }
+            selection.update { it.copy(runningRelayPort = oldPort, relayForegroundWarning = fgsWarning) }
+            return@withLock
+        }
+        if (!active) {
+            if (oldPort != null) {
+                app.relay.stop()
+                RelayForegroundService.stop(app)
+            }
+            app.preferences.setRelay(false, port)
+            selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
             return@withLock
         }
         if (oldPort != null) {
             app.relay.stop()
             RelayForegroundService.stop(app)
-            selection.update { it.copy(runningRelayPort = null) }
+            selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
         }
-        app.preferences.setRelay(false, port)
-        if (active) {
-            val running = app.relay.start(port, app.preferences.relayToken())
-            selection.update { it.copy(runningRelayPort = running) }
-            app.preferences.setRelay(true, port)
-            RelayForegroundService.start(app, running)
+        val token = app.preferences.relayToken()
+        try {
+            val running = app.relay.start(port, token)
+            app.preferences.setRelay(true, running)
+            val fgsWarning = if (RelayForegroundService.start(app, running).isFailure) {
+                "后台保活通知启动受限，请允许通知权限以防后台冻结"
+            } else {
+                null
+            }
+            selection.update { it.copy(runningRelayPort = running, relayForegroundWarning = fgsWarning) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            var restoredPort: Int? = null
+            var restoredWarning: String? = null
+            if (oldPort != null) {
+                restoredPort = com.accounthub.app.util.runSuspendCatching {
+                    app.relay.start(oldPort, token)
+                }.getOrNull()
+                if (restoredPort != null) {
+                    restoredWarning = if (RelayForegroundService.start(app, restoredPort).isFailure) {
+                        "后台保活通知启动受限，请允许通知权限以防后台冻结"
+                    } else {
+                        null
+                    }
+                }
+            }
+            if (restoredPort != null) {
+                app.preferences.setRelay(true, restoredPort)
+                selection.update { it.copy(runningRelayPort = restoredPort, relayForegroundWarning = restoredWarning) }
+            } else {
+                app.preferences.setRelay(false, oldPort ?: port)
+                selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
+            }
+            throw err
         }
     }
 

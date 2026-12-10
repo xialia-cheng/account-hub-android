@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,7 +41,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.accounthub.app.domain.export.ConfigExporter
@@ -71,8 +76,10 @@ import com.accounthub.app.ui.components.pathHint
 import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RelayScreen(
     state: AccountHubUiState,
@@ -82,7 +89,7 @@ fun RelayScreen(
     onCheckHealth: suspend (Int) -> RelaySelfTestResult,
     onReadPoolStatus: () -> Map<String, com.accounthub.app.gateway.AccountScheduler.AccountRuntimeStatus>,
     onClearCooldown: (String?) -> Unit,
-    onCopyText: (String, String) -> Unit,
+    onCopyText: (String, String, Boolean) -> Unit,
     onSaveConfigFile: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -92,7 +99,9 @@ fun RelayScreen(
     val haptics = rememberHubHaptics()
     val runningPort = state.runningRelayPort
     val isRunning = runningPort != null
-    var portText by remember(runningPort) { mutableStateOf((runningPort ?: 18765).toString()) }
+    var portText by remember(runningPort, state.savedRelayPort) {
+        mutableStateOf((runningPort ?: state.savedRelayPort).toString())
+    }
     var selectedTarget by remember { mutableStateOf(ExportTarget.WORKBUDDY) }
     var testingHealth by remember { mutableStateOf(false) }
     var selfTestResult by remember { mutableStateOf<RelaySelfTestResult?>(null) }
@@ -117,14 +126,20 @@ fun RelayScreen(
     }
 
     val relayAccounts = remember(state.allAccounts) { state.allAccounts.filter(Account::relayEnabled) }
-    val exportModels = remember(relayAccounts, state.quotaResults) {
+    val defaultPoolAccounts = remember(relayAccounts) {
+        relayAccounts.filter { "default" in it.poolIds }
+    }
+    val exportModels = remember(defaultPoolAccounts, state.quotaResults) {
         val collected = linkedMapOf<String, String>()
-        relayAccounts.forEach { acc ->
-            acc.modelAliases.forEach { (alias, real) ->
-                collected.putIfAbsent(alias, "$alias ($real)")
-            }
-            state.quotaResults[acc.id]?.modelIds.orEmpty().take(5).forEach { id ->
-                collected.putIfAbsent(id, id)
+        defaultPoolAccounts.forEach { acc ->
+            if (acc.modelAliases.isNotEmpty()) {
+                acc.modelAliases.forEach { (alias, real) ->
+                    collected.putIfAbsent(alias, "$alias ($real)")
+                }
+            } else {
+                state.quotaResults[acc.id]?.modelIds.orEmpty().take(5).forEach { id ->
+                    collected.putIfAbsent(id, id)
+                }
             }
         }
         if (collected.isEmpty()) {
@@ -134,10 +149,11 @@ fun RelayScreen(
         }
     }
 
-    val effectivePort = runningPort ?: portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: 18765
+    val effectivePort = runningPort ?: portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: state.savedRelayPort
     val exported = remember(selectedTarget, effectivePort, exportModels) {
         ConfigExporter.export(selectedTarget, effectivePort, exportModels)
     }
+    val compactButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -163,9 +179,9 @@ fun RelayScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text("Pocket Relay 本地网关", style = MaterialTheme.typography.titleMedium)
                             Surface(
@@ -197,10 +213,25 @@ fun RelayScreen(
                     Switch(
                         checked = isRunning,
                         onCheckedChange = { active ->
-                            val port = portText.toIntOrNull() ?: 18765
+                            val port = portText.toIntOrNull() ?: state.savedRelayPort
                             toggleWithPermission(active, port)
                         },
                     )
+                }
+
+                state.relayForegroundWarning?.let { warning ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
 
                 Row(
@@ -218,12 +249,18 @@ fun RelayScreen(
                     )
                     FilledTonalButton(
                         onClick = {
-                            val port = portText.toIntOrNull() ?: 18765
+                            val port = portText.toIntOrNull() ?: state.savedRelayPort
                             toggleWithPermission(true, port)
                         },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text(if (isRunning) "应用端口" else "启动")
+                        Text(
+                            text = if (isRunning) "应用端口" else "启动",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
@@ -263,36 +300,46 @@ fun RelayScreen(
                         onClick = {
                             scope.launch {
                                 val token = onReadRelayToken()
-                                onCopyText("POCKET_RELAY_TOKEN", token)
+                                onCopyText("POCKET_RELAY_TOKEN", token, true)
                             }
                         },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("复制令牌")
+                        Text("复制令牌", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                     FilledTonalButton(
                         onClick = {
                             haptics.click()
                             scope.launch {
                                 testingHealth = true
-                                val result = onCheckHealth(effectivePort)
-                                selfTestResult = result
-                                if (result.healthOk && result.modelsOk) haptics.confirm()
-                                testingHealth = false
+                                try {
+                                    val result = onCheckHealth(effectivePort)
+                                    selfTestResult = result
+                                    if (result.healthOk && result.modelsOk) haptics.confirm()
+                                } finally {
+                                    testingHealth = false
+                                }
                             }
                         },
                         enabled = !testingHealth,
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (testingHealth) "自检中…" else "本地自检")
+                        Text(
+                            text = if (testingHealth) "自检中…" else "本地自检",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
@@ -345,9 +392,18 @@ fun RelayScreen(
         }
 
         item(key = "relay_pool_status_card", contentType = "relay_card") {
-            var refreshTick by remember { mutableStateOf(0) }
-            val runtimeMap = remember(logs.size, isRunning, refreshTick) { onReadPoolStatus() }
+            var refreshTick by remember { mutableIntStateOf(0) }
+            val runtimeMap = remember(logs.firstOrNull()?.traceId, isRunning, refreshTick) { onReadPoolStatus() }
             val hasAnyCooldown = runtimeMap.values.any { it.cooldownRemainingMs > 0L }
+            val hasAnyInflight = runtimeMap.values.any { it.inflight > 0 }
+            LaunchedEffect(isRunning, hasAnyCooldown, hasAnyInflight) {
+                if (isRunning && (hasAnyCooldown || hasAnyInflight)) {
+                    while (true) {
+                        delay(1_000L)
+                        refreshTick++
+                    }
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -424,12 +480,14 @@ fun RelayScreen(
                                     text = acc.title,
                                     style = MaterialTheme.typography.labelLarge,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "池：${acc.poolIds.joinToString(", ")} · 协议：${acc.enabledRoutes.joinToString("/") { it.displayLabel() }.ifBlank { "未选" }}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
@@ -531,28 +589,31 @@ fun RelayScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val exportBtnPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     FilledTonalButton(
-                        onClick = { onCopyText(exported.filename, exported.text) },
+                        onClick = { onCopyText(exported.filename, exported.text, false) },
+                        contentPadding = exportBtnPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("复制内容")
+                        Text("复制内容", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
                         onClick = {
                             haptics.click()
                             onSaveConfigFile(exported.filename, exported.text)
                         },
+                        contentPadding = exportBtnPadding,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("保存文件")
+                        Text("保存文件", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -624,6 +685,7 @@ private fun RelayLogCard(log: RelayLog, shape: Shape) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -650,12 +712,17 @@ private fun RelayLogCard(log: RelayLog, shape: Shape) {
                     text = log.route,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = "${formatLogTime(log.timestamp)} · ${log.latencyMs}ms",
                 style = MaterialTheme.typography.labelSmall.tabularNumbers,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))

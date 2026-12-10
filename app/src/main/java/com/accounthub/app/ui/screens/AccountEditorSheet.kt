@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -166,17 +167,50 @@ fun AccountEditorSheet(
         mutableStateOf(editingAccount?.http400TriggersCooldown ?: false)
     }
 
-    var apiKey by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var oauthClientId by remember { mutableStateOf("") }
-    var totpSecret by remember { mutableStateOf("") }
-    var customUsername by remember { mutableStateOf("") }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    var apiKey by remember(editingAccount?.id) { mutableStateOf("") }
+    var password by remember(editingAccount?.id) { mutableStateOf("") }
+    var oauthClientId by remember(editingAccount?.id) { mutableStateOf("") }
+    var totpSecret by remember(editingAccount?.id) { mutableStateOf("") }
+    var customUsername by remember(editingAccount?.id) { mutableStateOf("") }
+    var validationError by remember(editingAccount?.id) { mutableStateOf<String?>(null) }
+
+    fun resetFormForPresetSelection() {
+        selectedPreset = null
+        selectedAuthType = null
+        showGuide = false
+        showAdvanced = false
+        title = ""
+        planTier = ""
+        customGroup = ""
+        customNote = ""
+        baseUrl = ""
+        billingProbe = BillingProbe.LOCAL
+        autoProbeOnSave = true
+        customPath = "/billing/wallet"
+        customRemainingPtr = "/data/remaining"
+        customLimitPtr = ""
+        customResetPtr = ""
+        customCurrency = ""
+        relayEnabled = false
+        poolIdsText = "default"
+        enabledRoutes = emptySet()
+        upstreamRoutes = emptySet()
+        modelAliasesText = ""
+        concurrencyText = "2"
+        requestType = "standard"
+        http400Cooldown = false
+        apiKey = ""
+        password = ""
+        oauthClientId = ""
+        totpSecret = ""
+        customUsername = ""
+        validationError = null
+    }
 
     val isPresetPicker = !isEditing && selectedPreset == null
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -184,6 +218,7 @@ fun AccountEditorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .then(if (isPresetPicker) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -301,7 +336,7 @@ fun AccountEditorSheet(
                 val activeCategory = editingAccount?.category ?: activePreset?.category ?: Category.API
                 val activeAuthType = selectedAuthType ?: editingAccount?.authType ?: activePreset?.authType ?: AuthType.API_KEY
                 val isApiAccount = activeAuthType in setOf(AuthType.API_KEY, AuthType.AUTO_DETECT, AuthType.CUSTOM_API)
-                val needsCustomBaseUrl = isApiAccount && (activePreset?.baseUrl.isNullOrBlank() || baseUrl.isBlank())
+                val needsCustomBaseUrl = isApiAccount && (activePreset?.baseUrl.isNullOrBlank() || (isEditing && editingAccount?.baseUrl.isNullOrBlank()))
 
                 if (!isEditing && activePreset != null) {
                     Row(
@@ -326,7 +361,7 @@ fun AccountEditorSheet(
                             )
                         }
                         TextButton(
-                            onClick = { selectedPreset = null },
+                            onClick = ::resetFormForPresetSelection,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text("重选", maxLines = 1, softWrap = false)
@@ -421,6 +456,7 @@ fun AccountEditorSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .clickable { showGuide = !showGuide }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -636,6 +672,7 @@ fun AccountEditorSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable { showAdvanced = !showAdvanced }
                         .padding(vertical = 8.dp),
@@ -831,7 +868,7 @@ fun AccountEditorSheet(
                                         onValueChange = { poolIdsText = it },
                                         label = { Text("调度池", maxLines = 1) },
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.weight(0.55f),
                                     )
                                     OutlinedTextField(
                                         value = concurrencyText,
@@ -839,7 +876,7 @@ fun AccountEditorSheet(
                                         label = { Text("并发上限", maxLines = 1) },
                                         singleLine = true,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.width(110.dp),
+                                        modifier = Modifier.weight(0.45f),
                                     )
                                 }
 
@@ -851,13 +888,15 @@ fun AccountEditorSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
 
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text("请求类型（防 4× 扣费）", style = MaterialTheme.typography.labelLarge)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
                                         FilterChip(
                                             selected = requestType == "standard",
                                             onClick = { requestType = "standard" },
@@ -876,7 +915,12 @@ fun AccountEditorSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text("HTTP 400 触发账号冷却", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = "HTTP 400 触发账号冷却",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
                                     Switch(checked = http400Cooldown, onCheckedChange = { http400Cooldown = it })
                                 }
                             }
@@ -906,7 +950,8 @@ fun AccountEditorSheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     OutlinedButton(
-                        onClick = onDismiss,
+                        enabled = !saving,
+                        onClick = { if (!saving) onDismiss() },
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
@@ -922,6 +967,10 @@ fun AccountEditorSheet(
                                 return@Button
                             }
                             val trimmedBaseUrl = baseUrl.trim()
+                            if (needsCustomBaseUrl && trimmedBaseUrl.isEmpty()) {
+                                validationError = "请填写 HTTPS API Base URL"
+                                return@Button
+                            }
                             if (trimmedBaseUrl.isNotEmpty()) {
                                 val parsed = trimmedBaseUrl.toHttpUrlOrNull()
                                 if (parsed == null || !parsed.isHttps || parsed.username.isNotEmpty() ||
@@ -930,6 +979,14 @@ fun AccountEditorSheet(
                                     validationError = "API Base URL 必须为合法的 HTTPS 地址，且不能包含查询参数或锚点"
                                     return@Button
                                 }
+                            }
+                            val trimmedApiKey = apiKey.trim().ifBlank { null }
+                            if (isApiAccount &&
+                                trimmedApiKey != null &&
+                                !com.accounthub.app.util.isValidHeaderSecret(trimmedApiKey)
+                            ) {
+                                validationError = "API Key 包含非法字符或换行，请重新粘贴"
+                                return@Button
                             }
                             val parsedConcurrency = concurrencyText.toIntOrNull()?.takeIf { it > 0 } ?: run {
                                 validationError = "并发上限需为大于 0 的整数"
@@ -980,6 +1037,18 @@ fun AccountEditorSheet(
                                 null
                             }
 
+                            val cleanedPassword = sanitizeAppPassword(password).ifBlank { null }
+                            val cleanedTotp = extractTotpSecret(totpSecret).ifBlank { null }
+                            val scopedTotp = cleanedTotp.takeIf { activeAuthType == AuthType.WEB_TOTP }
+                            if (scopedTotp != null &&
+                                runCatching {
+                                    com.accounthub.app.domain.adapter.TotpGenerator.generate(scopedTotp, 0L)
+                                }.isFailure
+                            ) {
+                                validationError = "2FA / TOTP 密钥不是有效的 Base32 格式"
+                                return@Button
+                            }
+
                             val aliases = modelAliasesText.lineSequence()
                                 .map(String::trim)
                                 .filter { '=' in it }
@@ -1014,28 +1083,39 @@ fun AccountEditorSheet(
                                 http400TriggersCooldown = http400Cooldown,
                             )
 
-                            // For email accounts, auto-use the entered email address as IMAP username when not overridden.
+                            // For email accounts, auto-use the entered email address as IMAP username only when safe.
                             val resolvedUsername = when {
                                 customUsername.isNotBlank() -> customUsername.trim()
-                                activeCategory == Category.EMAIL && (!isEditing || password.isNotBlank() || oauthClientId.isNotBlank()) -> trimmedTitle
+                                activeCategory == Category.EMAIL && (
+                                    !isEditing ||
+                                        (trimmedTitle != editingAccount?.title && '@' in trimmedTitle) ||
+                                        password.isNotBlank() ||
+                                        oauthClientId.isNotBlank()
+                                    ) -> trimmedTitle
                                 else -> null
                             }
-                            val cleanedPassword = sanitizeAppPassword(password).ifBlank { null }
-                            val cleanedTotp = extractTotpSecret(totpSecret).ifBlank { null }
+                            val trimmedOAuthClientId = oauthClientId.trim().ifBlank { null }
+                            val scopedApiKey = trimmedApiKey.takeIf { isApiAccount }
+                            val scopedUsername = resolvedUsername.takeIf {
+                                activeAuthType == AuthType.IMAP_APP_PASSWORD ||
+                                    (activeAuthType == AuthType.OAUTH2 && activeCategory == Category.EMAIL)
+                            }
+                            val scopedPassword = cleanedPassword.takeIf { activeAuthType == AuthType.IMAP_APP_PASSWORD }
+                            val scopedOAuthClientId = trimmedOAuthClientId.takeIf { activeAuthType == AuthType.OAUTH2 }
                             val hasAnyCredentialInput = listOf(
-                                apiKey,
-                                resolvedUsername.orEmpty(),
-                                cleanedPassword.orEmpty(),
-                                oauthClientId,
-                                cleanedTotp.orEmpty(),
+                                scopedApiKey.orEmpty(),
+                                scopedUsername.orEmpty(),
+                                scopedPassword.orEmpty(),
+                                scopedOAuthClientId.orEmpty(),
+                                scopedTotp.orEmpty(),
                             ).any { it.isNotBlank() }
                             val credentialsToSave = if (hasAnyCredentialInput) {
                                 Credentials(
-                                    apiKey = apiKey.trim().ifBlank { null },
-                                    username = resolvedUsername,
-                                    password = cleanedPassword,
-                                    oauthClientId = oauthClientId.trim().ifBlank { null },
-                                    totpSecret = cleanedTotp,
+                                    apiKey = scopedApiKey,
+                                    username = scopedUsername,
+                                    password = scopedPassword,
+                                    oauthClientId = scopedOAuthClientId,
+                                    totpSecret = scopedTotp,
                                 )
                             } else {
                                 null
@@ -1044,7 +1124,7 @@ fun AccountEditorSheet(
                                 autoProbeOnSave &&
                                 isApiAccount &&
                                 trimmedBaseUrl.isNotEmpty() &&
-                                apiKey.isNotBlank()
+                                !scopedApiKey.isNullOrBlank()
 
                             validationError = null
                             saving = true

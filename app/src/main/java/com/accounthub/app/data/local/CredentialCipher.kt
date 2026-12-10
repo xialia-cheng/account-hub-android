@@ -1,11 +1,13 @@
 package com.accounthub.app.data.local
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.accounthub.app.domain.model.Credentials
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -24,11 +26,22 @@ object NoOpCredentialCipher : CredentialCipher {
 internal class KeystoreCredentialCipher(
     private val alias: String = "account_hub_credentials_v1",
 ) : CredentialCipher {
+    private val keyLock = Any()
+
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     override fun encrypt(plaintext: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        val (iv, ciphertext) = try {
+            encryptWithKey(secretKey(), plaintext)
+        } catch (_: UnrecoverableKeyException) {
+            invalidateCachedKey()
+            encryptWithKey(secretKey(), plaintext)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            invalidateCachedKey()
+            encryptWithKey(secretKey(), plaintext)
+        }
+        check(iv.size == GCM_IV_LENGTH) { "Unexpected GCM IV length" }
         val combined = ByteArray(iv.size + ciphertext.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
@@ -38,29 +51,65 @@ internal class KeystoreCredentialCipher(
     override fun decrypt(stored: String): String {
         if (!stored.startsWith(PREFIX)) return stored
         val combined = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
-        require(combined.size > GCM_IV_LENGTH) { "Corrupted encrypted credentials payload" }
+        require(combined.size >= GCM_IV_LENGTH + GCM_TAG_BITS / 8) {
+            "Corrupted encrypted credentials payload"
+        }
         val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
         val ciphertext = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
+        return try {
+            decryptWithKey(secretKey(), iv, ciphertext)
+        } catch (err: UnrecoverableKeyException) {
+            invalidateCachedKey()
+            throw err
+        } catch (err: KeyPermanentlyInvalidatedException) {
+            invalidateCachedKey()
+            throw err
+        }
+    }
+
+    private fun encryptWithKey(key: SecretKey, plaintext: String): Pair<ByteArray, ByteArray> {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        return cipher.iv to ciphertext
+    }
+
+    private fun decryptWithKey(key: SecretKey, iv: ByteArray, ciphertext: ByteArray): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         return String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
     }
 
+    private fun invalidateCachedKey() {
+        synchronized(keyLock) {
+            cachedKey = null
+        }
+    }
+
     private fun secretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(alias, null) as? SecretKey
-        if (existing != null) return existing
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            alias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return@synchronized it }
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(alias, null) as? SecretKey
+            val resolved = if (existing != null) {
+                existing
+            } else {
+                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+                val spec = KeyGenParameterSpec.Builder(
+                    alias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                generator.init(spec)
+                generator.generateKey()
+            }
+            cachedKey = resolved
+            resolved
+        }
     }
 
     companion object {

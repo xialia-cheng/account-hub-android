@@ -397,7 +397,7 @@ fun <T> HubSegmentedControl(
             }
             Box(
                 modifier = itemModifier
-                    .defaultMinSize(minHeight = 40.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(SegmentedItemShape)
                     .drawBehind { drawRect(bgColorState.value) }
                     .clickable(role = Role.Button) {
@@ -406,7 +406,7 @@ fun <T> HubSegmentedControl(
                             onSelect(option)
                         }
                     }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = if (fillWidth) 8.dp else 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -417,6 +417,7 @@ fun <T> HubSegmentedControl(
                     color = textColor,
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -454,9 +455,10 @@ uniform half4 uColorB;
 
 half4 main(float2 fragCoord) {
     float2 uv = fragCoord / max(uSize, float2(1.0));
-    float wave = 0.5 + 0.5 * sin(uv.x * 3.1 + uTime * 1.4 + cos(uv.y * 2.4 - uTime * 0.9));
+    float wave = 0.5 + 0.5 * sin(uv.x * 3.1 + uTime * 1.0 + cos(uv.y * 2.4 - uTime * 2.0));
     half4 tint = mix(uColorA, uColorB, half(wave));
-    return half4(tint.rgb, tint.a * 0.14);
+    half alpha = tint.a * 0.14;
+    return half4(tint.rgb * alpha, alpha);
 }
 """
 
@@ -466,7 +468,8 @@ fun Modifier.agslEnergySheen(
     tertiary: Color,
 ): Modifier = composed {
     if (!active || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@composed this
-    val shader = remember { RuntimeShader(ENERGY_SHEEN_AGSL) }
+    val shader = remember { runCatching { RuntimeShader(ENERGY_SHEEN_AGSL) }.getOrNull() }
+        ?: return@composed this
     val shaderBrush = remember(shader) { ShaderBrush(shader) }
     val transition = rememberInfiniteTransition(label = "energySheen")
     val phaseState = transition.animateFloat(

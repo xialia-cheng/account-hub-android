@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.accounthub.app.data.repository.AccountRepository
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import net.openid.appauth.AuthState
 import net.openid.appauth.AuthorizationException
 import net.openid.appauth.AuthorizationRequest
@@ -25,7 +27,9 @@ data class OAuthConfiguration(
 )
 
 class AuthAdapter(context: Context, private val repository: AccountRepository) {
-    private val service = AuthorizationService(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val service = AuthorizationService(appContext)
+    private val pendingPrefs = appContext.getSharedPreferences("account_hub_oauth_pending", Context.MODE_PRIVATE)
     private val pending = ConcurrentHashMap<String, String>()
     private val refreshLocks = ConcurrentHashMap<String, Mutex>()
 
@@ -42,12 +46,16 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
             Uri.parse("com.accounthub.app:/oauth2redirect"),
         ).setScopes(configuration.scopes).build()
         val intent = service.getAuthorizationRequestIntent(request)
-        pending[accountId] = requireNotNull(request.state)
+        val state = requireNotNull(request.state)
+        pending[accountId] = state
+        pendingPrefs.edit().putString(accountId, state).apply()
         return intent
     }
 
     suspend fun finish(accountId: String, result: Intent) {
-        val expectedState = pending.remove(accountId) ?: error("Start the sign-in again")
+        val expectedState = (pending.remove(accountId) ?: pendingPrefs.getString(accountId, null))
+            .also { pendingPrefs.edit().remove(accountId).apply() }
+            ?: error("Start the sign-in again")
         val response = AuthorizationResponse.fromIntent(result)
             ?: throw (AuthorizationException.fromIntent(result) ?: IllegalStateException("Sign-in was cancelled"))
         require(response.state == expectedState) { "Authorization state mismatch" }
@@ -65,8 +73,10 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
                     }
                 }
             }
-            check(repository.replaceCredentials(accountId, before, before.copy(oauthState = state.jsonSerializeString()))) {
-                "Credentials changed during sign-in"
+            withContext(NonCancellable) {
+                check(repository.replaceCredentials(accountId, before, before.copy(oauthState = state.jsonSerializeString()))) {
+                    "Credentials changed during sign-in"
+                }
             }
         }
     }
@@ -86,8 +96,10 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
         }
         val updated = state.jsonSerializeString()
         if (updated != serialized) {
-            check(repository.replaceCredentials(accountId, before, before.copy(oauthState = updated))) {
-                "Credentials changed during refresh"
+            withContext(NonCancellable) {
+                check(repository.replaceCredentials(accountId, before, before.copy(oauthState = updated))) {
+                    "Credentials changed during refresh"
+                }
             }
         }
         accessToken
@@ -95,6 +107,7 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
 
     fun cancel(accountId: String) {
         pending.remove(accountId)
+        pendingPrefs.edit().remove(accountId).apply()
     }
 
     private fun httpsUri(value: String): Uri = Uri.parse(value).also {

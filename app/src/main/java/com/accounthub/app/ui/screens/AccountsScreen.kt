@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -292,7 +293,8 @@ fun AccountsScreen(
                         probeError = state.probeErrors[account.id],
                         hasCredentials = state.credentialPresence[account.id] ?: false,
                         nowMs = state.clockNowMs,
-                        isProbing = state.probingAccountId == account.id,
+                        isProbing = account.id in state.probingAccountIds,
+                        discoverOnRetry = state.lastProbeDiscoverModels[account.id] == true,
                         cardShape = cardShape,
                         onEdit = { onEditAccount(account) },
                         onDelete = {
@@ -358,6 +360,7 @@ private fun AccountCard(
     hasCredentials: Boolean,
     nowMs: Long,
     isProbing: Boolean,
+    discoverOnRetry: Boolean,
     cardShape: Shape,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -427,6 +430,7 @@ private fun AccountCard(
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
                             shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.widthIn(max = 140.dp),
                         ) {
                             Text(
                                 text = account.planTier,
@@ -434,6 +438,7 @@ private fun AccountCard(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -537,7 +542,7 @@ private fun AccountCard(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { onProbe(false) }) {
+                    TextButton(onClick = { onProbe(discoverOnRetry) }) {
                         Text("重试")
                     }
                 }
@@ -556,9 +561,12 @@ private fun AccountCard(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
                             text = "账户余额（实时）",
                             style = MaterialTheme.typography.labelSmall,
@@ -568,15 +576,23 @@ private fun AccountCard(
                             text = balances.joinToString(" · ") { formatBalance(it) },
                             style = MaterialTheme.typography.titleMedium.tabularNumbers,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     FilledTonalButton(
                         onClick = onEstimateBalance,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Rounded.Calculate, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("余额折算")
+                        Text(
+                            text = "余额折算",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

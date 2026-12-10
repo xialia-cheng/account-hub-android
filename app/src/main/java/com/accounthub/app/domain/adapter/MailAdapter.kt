@@ -1,5 +1,6 @@
 package com.accounthub.app.domain.adapter
 
+import com.accounthub.app.BuildConfig
 import com.accounthub.app.data.preset.MailPreset
 import com.accounthub.app.domain.model.Credentials
 import com.sun.mail.imap.IMAPFolder
@@ -8,7 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.nio.charset.Charset
 import java.util.Base64
+import java.util.Locale
 import java.util.Properties
 import javax.mail.Address
 import javax.mail.FetchProfile
@@ -19,6 +22,7 @@ import javax.mail.Multipart
 import javax.mail.Part
 import javax.mail.Session
 import javax.mail.UIDFolder
+import javax.mail.internet.ContentType
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
 import javax.mail.internet.MimeUtility
@@ -54,8 +58,11 @@ data class MailDetail(
     val extractedCode: String?,
     val extractedActionUrl: String?,
     val isUnread: Boolean,
+    val replyTo: String? = null,
+    val messageId: String? = null,
 )
 
+private const val MAX_TEXT_PART_BYTES = 2 * 1024 * 1024
 private const val MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
 private const val MAX_TOTAL_INLINE_BYTES = 6 * 1024 * 1024
 
@@ -68,7 +75,9 @@ private val OTP_CODE_NEAR_KEYWORD_REGEX = Regex(
     RegexOption.IGNORE_CASE,
 )
 private val OTP_STANDALONE_DIGITS_REGEX = Regex("\\b([0-9]{6}|[0-9]{4})\\b")
+private val HTML_ANCHOR_HREF_REGEX = Regex("""<a\b[^>]*\bhref\s*=\s*["'](https://[^"']+)["']""", RegexOption.IGNORE_CASE)
 private val HTTPS_URL_REGEX = Regex("https://[^\\s\"'<>()\\]]+", RegexOption.IGNORE_CASE)
+private val CID_REF_REGEX = Regex("cid:([^\"'\\s>)]+)", RegexOption.IGNORE_CASE)
 private val ACTION_LINK_KEYWORDS = listOf(
     "verify",
     "confirm",
@@ -121,19 +130,32 @@ private fun isLikelyYear(token: String): Boolean {
 }
 
 fun extractActionLink(plainText: String, htmlBody: String?): String? {
-    val source = buildString {
-        if (!htmlBody.isNullOrBlank()) append(htmlBody).append('\n')
-        append(plainText)
-    }
-    val urls = HTTPS_URL_REGEX.findAll(source)
-        .map { it.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'') }
+    fun Sequence<String>.firstActionUrl(): String? = this
+        .map { it.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'') }
         .map { it.replace("&amp;", "&") }
         .distinct()
-        .toList()
-    return urls.firstOrNull { url ->
-        val lower = url.lowercase()
-        ACTION_LINK_KEYWORDS.any { it in lower } && IGNORED_LINK_KEYWORDS.none { it in lower }
+        .firstOrNull { url ->
+            val lower = url.lowercase(Locale.ROOT)
+            ACTION_LINK_KEYWORDS.any { it in lower } && IGNORED_LINK_KEYWORDS.none { it in lower }
+        }
+
+    if (!htmlBody.isNullOrBlank()) {
+        HTML_ANCHOR_HREF_REGEX.findAll(htmlBody)
+            .map { it.groupValues[1] }
+            .firstActionUrl()
+            ?.let { return it }
     }
+    HTTPS_URL_REGEX.findAll(plainText)
+        .map { it.value }
+        .firstActionUrl()
+        ?.let { return it }
+    if (!htmlBody.isNullOrBlank()) {
+        HTTPS_URL_REGEX.findAll(htmlBody)
+            .map { it.value }
+            .firstActionUrl()
+            ?.let { return it }
+    }
+    return null
 }
 
 fun htmlToPlainText(html: String): String {
@@ -154,6 +176,26 @@ fun htmlToPlainText(html: String): String {
         .trim()
 }
 
+internal fun decodeMailTextBytes(bytes: ByteArray, contentTypeHeader: String?): String {
+    val charset = resolveMailCharset(contentTypeHeader)
+    return String(bytes, charset)
+}
+
+internal fun resolveMailCharset(contentTypeHeader: String?): Charset {
+    val rawName = contentTypeHeader?.let { header ->
+        runCatching { ContentType(header).getParameter("charset") }.getOrNull()
+    }?.trim()?.trim('"', '\'')?.lowercase(Locale.ROOT).orEmpty()
+
+    return when (rawName) {
+        "", "utf8", "utf-8" -> Charsets.UTF_8
+        "gb2312", "gbk", "x-gbk", "cp936", "ms936", "gb18030", "gb_2312-80" ->
+            runCatching { Charset.forName("GB18030") }.getOrDefault(Charsets.UTF_8)
+        "big5", "big5-hkscs", "csbig5" ->
+            runCatching { Charset.forName("Big5") }.getOrDefault(Charsets.UTF_8)
+        else -> runCatching { Charset.forName(rawName) }.getOrDefault(Charsets.UTF_8)
+    }
+}
+
 class MailAdapter {
     suspend fun inbox(
         preset: MailPreset,
@@ -169,12 +211,17 @@ class MailAdapter {
             try {
                 val validity = folder.uidValidity
                 val freshCursor = cursor?.takeIf { it.uidValidity == validity && it.uid >= 0 }
-                val messages = if (freshCursor == null) {
+                val rawMessages = if (freshCursor == null) {
                     val count = folder.messageCount
                     if (count == 0) emptyArray() else folder.getMessages(maxOf(1, count - limit + 1), count)
                 } else {
                     val end = folder.uidNext - 1
                     if (end <= freshCursor.uid) emptyArray() else folder.getMessagesByUID(freshCursor.uid + 1, end)
+                }
+                val messages = if (rawMessages.size > limit) {
+                    rawMessages.copyOfRange(rawMessages.size - limit, rawMessages.size)
+                } else {
+                    rawMessages
                 }
                 if (messages.isNotEmpty()) {
                     val profile = FetchProfile().apply {
@@ -185,11 +232,15 @@ class MailAdapter {
                     folder.fetch(messages, profile)
                 }
                 val items = messages.asSequence()
-                    .map { message -> folder.getUID(message) to message }
+                    .mapNotNull { message ->
+                        runCatching {
+                            val uid = folder.getUID(message)
+                            uid to message.toHeader(uid)
+                        }.getOrNull()
+                    }
                     .filter { (uid, _) -> uid > (freshCursor?.uid ?: 0) }
                     .sortedBy { it.first }
-                    .take(limit)
-                    .map { (uid, message) -> message.toHeader(uid) }
+                    .map { it.second }
                     .toList()
                 MailPage(items, MailCursor(validity, items.lastOrNull()?.uid ?: freshCursor?.uid ?: 0))
             } finally {
@@ -219,6 +270,12 @@ class MailAdapter {
                 }
                 val subject = decodeMimeText(message.subject.orEmpty())
                 val sender = message.from?.joinToString { decodeMimeText(it.toString()) }.orEmpty()
+                val replyTo = runCatching {
+                    message.replyTo?.joinToString { decodeMimeText(it.toString()) }
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                val messageId = runCatching {
+                    message.getHeader("Message-ID")?.firstOrNull()?.trim()
+                }.getOrNull()?.takeIf { it.isNotBlank() }
                 val recipients = message.allRecipients.orEmpty().map { decodeMimeText(it.toString()) }
                 val unread = runCatching { !message.isSet(Flags.Flag.SEEN) }.getOrDefault(false)
                 MailDetail(
@@ -233,6 +290,8 @@ class MailAdapter {
                     extractedCode = extractVerificationCode(subject, plain),
                     extractedActionUrl = extractActionLink(plain, resolvedHtml),
                     isUnread = unread,
+                    replyTo = replyTo,
+                    messageId = messageId,
                 )
             } finally {
                 folder.close(false)
@@ -271,7 +330,9 @@ class MailAdapter {
             try {
                 val message = folder.getMessageByUID(uid) ?: return@withStore
                 message.setFlag(Flags.Flag.DELETED, true)
-                folder.expunge()
+                runCatching { folder.expunge(arrayOf(message)) }.onFailure {
+                    folder.expunge()
+                }
             } finally {
                 folder.close(false)
             }
@@ -296,19 +357,30 @@ class MailAdapter {
         subject: String,
         body: String,
         oauthAccessToken: String? = null,
+        fromAddress: String? = null,
+        inReplyTo: String? = null,
     ) = runInterruptible(Dispatchers.IO) {
-        require(recipients.isNotEmpty() && recipients.all { '\r' !in it && '\n' !in it })
-        require('\r' !in subject && '\n' !in subject)
+        require(recipients.isNotEmpty() && recipients.all { '\r' !in it && '\n' !in it }) {
+            "请填写合法的收件人邮箱地址"
+        }
+        require('\r' !in subject && '\n' !in subject) { "邮件主题不能包含换行符" }
         val username = requireNotNull(credentials.username)
         val secret = requireNotNull(oauthAccessToken ?: credentials.password)
+        val effectiveFrom = fromAddress
+            ?.takeIf { '@' in it && '\r' !in it && '\n' !in it }
+            ?: username
         val protocol = if (preset.smtpStartTls) "smtp" else "smtps"
         val session = session(protocol, oauthAccessToken != null)
         val message = MimeMessage(session).apply {
-            setFrom(InternetAddress(username, true))
+            setFrom(InternetAddress(effectiveFrom, true))
             val addresses: Array<Address> = recipients.map { InternetAddress(it, true) }.toTypedArray()
             setRecipients(Message.RecipientType.TO, addresses)
             setSubject(subject, "UTF-8")
             setText(body, "UTF-8")
+            inReplyTo?.replace("\r", "")?.replace("\n", "")?.trim()?.takeIf(String::isNotEmpty)?.let { ref ->
+                setHeader("In-Reply-To", ref)
+                setHeader("References", ref)
+            }
             saveChanges()
         }
         session.getTransport(protocol).use { transport ->
@@ -347,14 +419,14 @@ class MailAdapter {
                     val nested = runCatching { part.content as? Part }.getOrNull() ?: return
                     collect(nested, depth + 1)
                 }
-                !isAttachment && part.isMimeType("text/plain") && fileName.isNullOrBlank() -> {
+                !isAttachment && part.isMimeType("text/plain") && (fileName.isNullOrBlank() || plainBuilder.isEmpty()) -> {
                     val text = extractTextContent(part)
                     if (text.isNotBlank()) {
                         if (plainBuilder.isNotEmpty()) plainBuilder.append("\n\n")
                         plainBuilder.append(text)
                     }
                 }
-                !isAttachment && part.isMimeType("text/html") && fileName.isNullOrBlank() -> {
+                !isAttachment && part.isMimeType("text/html") && (fileName.isNullOrBlank() || htmlBuilder.isEmpty()) -> {
                     val html = extractTextContent(part)
                     if (html.isNotBlank()) {
                         if (htmlBuilder.isNotEmpty()) htmlBuilder.append("\n")
@@ -362,7 +434,7 @@ class MailAdapter {
                     }
                 }
                 !contentId.isNullOrBlank() && part.isMimeType("image/*") -> {
-                    val mime = part.contentType.substringBefore(';').trim().lowercase()
+                    val mime = part.contentType.substringBefore(';').trim().lowercase(Locale.ROOT)
                     val bytes = readBoundedBytes(part.inputStream, MAX_INLINE_IMAGE_BYTES)
                     if (bytes != null && totalInlineBytes + bytes.size <= MAX_TOTAL_INLINE_BYTES) {
                         totalInlineBytes += bytes.size
@@ -384,10 +456,17 @@ class MailAdapter {
     }
 
     private fun extractTextContent(part: Part): String = runCatching {
+        val bytes = runCatching { readBoundedBytes(part.inputStream, MAX_TEXT_PART_BYTES) }.getOrNull()
+        if (bytes != null) {
+            return@runCatching decodeMailTextBytes(bytes, runCatching { part.contentType }.getOrNull())
+        }
         when (val content = part.content) {
-            is String -> content
-            is InputStream -> content.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            else -> content?.toString().orEmpty()
+            is String -> content.take(MAX_TEXT_PART_BYTES)
+            is InputStream -> {
+                val fallback = readBoundedBytes(content, MAX_TEXT_PART_BYTES) ?: return@runCatching ""
+                decodeMailTextBytes(fallback, runCatching { part.contentType }.getOrNull())
+            }
+            else -> content?.toString()?.take(MAX_TEXT_PART_BYTES).orEmpty()
         }
     }.getOrDefault("")
 
@@ -407,13 +486,13 @@ class MailAdapter {
         }
     }.getOrNull()
 
-    private fun resolveCidImages(html: String, cidMap: Map<String, String>): String {
+    internal fun resolveCidImages(html: String, cidMap: Map<String, String>): String {
         if (cidMap.isEmpty()) return html
-        var resolved = html
-        cidMap.forEach { (cid, dataUri) ->
-            resolved = resolved.replace("cid:$cid", dataUri, ignoreCase = true)
+        val normalized = cidMap.entries.associate { (k, v) -> k.lowercase(Locale.ROOT) to v }
+        return CID_REF_REGEX.replace(html) { match ->
+            val cid = match.groupValues[1].lowercase(Locale.ROOT)
+            normalized[cid] ?: match.value
         }
-        return resolved
     }
 
     private fun <T> withStore(
@@ -428,7 +507,7 @@ class MailAdapter {
         return store.use {
             it.connect(preset.imapHost, preset.imapPort, username, secret)
             if (preset.imapId && it.hasCapability("ID")) {
-                it.id(mapOf("name" to "Account Hub Android", "version" to "0.1.7"))
+                it.id(mapOf("name" to "Account Hub Android", "version" to BuildConfig.VERSION_NAME))
             }
             block(it)
         }

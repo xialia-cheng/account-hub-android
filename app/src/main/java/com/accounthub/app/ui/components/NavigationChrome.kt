@@ -124,7 +124,7 @@ fun HubTopBar(
                                 scaleX = s
                                 scaleY = s
                             }
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .hubContainer(
                                 shape = TopBarTriggerShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -203,6 +203,7 @@ fun HubTopBar(
                                             },
                                             maxLines = 1,
                                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         entry.badge?.let { badgeText ->
                                             Surface(
@@ -368,6 +369,7 @@ fun HubBottomBar(
                         text = destination.label,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                 },
                 colors = NavigationBarItemDefaults.colors(

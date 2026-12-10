@@ -12,6 +12,10 @@ import kotlinx.serialization.json.put
 internal class ChatToResponsesStream : StreamTranslation {
     private val tools = sortedMapOf<Int, ToolFragments>()
     private val parts = linkedMapOf<ResponseContentType, StringBuilder>()
+    private var reasoningBuffer: StringBuilder? = null
+    private var reasoningOutputIndex: Int? = null
+    private var messageOutputIndex: Int? = null
+    private var nextOutputIndex = 0
     private var source: StreamIdentity? = null
     private var sequence = 0
     private var finishReason: String? = null
@@ -49,9 +53,7 @@ internal class ChatToResponsesStream : StreamTranslation {
                 add(responseEvent("in_progress", "in_progress", emptyList()))
             }
             choice.obj("delta")?.let { delta ->
-                if (!delta.text("reasoning_content").isNullOrEmpty()) {
-                    unsupported("Use a native Chat route for provider-specific reasoning text")
-                }
+                delta.text("reasoning_content")?.takeIf(String::isNotEmpty)?.let { appendReasoning(this, it) }
                 for (type in ResponseContentType.entries) {
                     delta.text(type.chatField)?.takeIf(String::isNotEmpty)?.let { appendContent(this, type, it) }
                 }
@@ -81,19 +83,43 @@ internal class ChatToResponsesStream : StreamTranslation {
         val output = mutableListOf<JsonObject>()
         val status = if (incompleteReason == null) "completed" else "incomplete"
         val frames = buildList {
+            reasoningBuffer?.let { buffer ->
+                val text = buffer.toString()
+                val rsIndex = reasoningOutputIndex ?: 0
+                add(
+                    event("response.reasoning_text.done") {
+                        put("output_index", rsIndex)
+                        put("item_id", reasoningId())
+                        put("content_index", 0)
+                        put("text", text)
+                    },
+                )
+                add(
+                    event("response.content_part.done") {
+                        put("output_index", rsIndex)
+                        put("item_id", reasoningId())
+                        put("content_index", 0)
+                        put("part", reasoningPart(text))
+                    },
+                )
+                val item = reasoningItem(status, text)
+                add(itemEvent("done", rsIndex, item))
+                output.add(item)
+            }
+            val msgIndex = messageOutputIndex ?: 0
             parts.entries.forEachIndexed { index, (type, buffer) ->
                 val value = buffer.toString()
                 add(
-                    contentEvent("${type.event}.done", index) {
+                    contentEvent("${type.event}.done", msgIndex, index) {
                         put(type.field, value)
                         type.putLogprobs(this)
                     },
                 )
-                add(contentEvent("content_part.done", index) { put("part", type.part(value)) })
+                add(contentEvent("content_part.done", msgIndex, index) { put("part", type.part(value)) })
             }
             if (parts.isNotEmpty()) {
                 val item = messageItem(status)
-                add(itemEvent("done", output.size, item))
+                add(itemEvent("done", msgIndex, item))
                 output.add(item)
             }
             for (call in toolCalls) {
@@ -120,20 +146,61 @@ internal class ChatToResponsesStream : StreamTranslation {
         return frames
     }
 
+    private fun appendReasoning(frames: MutableList<SseFrame>, delta: String) {
+        val buffer = reasoningBuffer ?: run {
+            val index = nextOutputIndex++
+            reasoningOutputIndex = index
+            frames += itemEvent("added", index, reasoningItem("in_progress", ""))
+            frames += event("response.content_part.added") {
+                put("output_index", index)
+                put("item_id", reasoningId())
+                put("content_index", 0)
+                put("part", reasoningPart(""))
+            }
+            StringBuilder().also { reasoningBuffer = it }
+        }
+        if (buffer.length > MAX_STREAM_CONTENT - delta.length) unsupported("Streamed content exceeds its size limit")
+        buffer.append(delta)
+        val index = requireNotNull(reasoningOutputIndex)
+        frames += event("response.reasoning_text.delta") {
+            put("output_index", index)
+            put("item_id", reasoningId())
+            put("content_index", 0)
+            put("delta", delta)
+        }
+    }
+
     private fun appendContent(frames: MutableList<SseFrame>, type: ResponseContentType, delta: String) {
+        val msgIndex = messageOutputIndex ?: nextOutputIndex++.also { messageOutputIndex = it }
         val buffer = parts.getOrPut(type) {
             val index = parts.size
-            if (index == 0) frames += itemEvent("added", 0, messageItem("in_progress"))
-            frames += contentEvent("content_part.added", index) { put("part", type.part("")) }
+            if (index == 0) frames += itemEvent("added", msgIndex, messageItem("in_progress"))
+            frames += contentEvent("content_part.added", msgIndex, index) { put("part", type.part("")) }
             StringBuilder()
         }
         if (buffer.length > MAX_STREAM_CONTENT - delta.length) unsupported("Streamed content exceeds its size limit")
         buffer.append(delta)
-        frames += contentEvent("${type.event}.delta", parts.keys.indexOf(type)) {
+        frames += contentEvent("${type.event}.delta", msgIndex, parts.keys.indexOf(type)) {
             put("delta", delta)
             type.putLogprobs(this)
         }
     }
+
+    private fun reasoningItem(status: String, text: String) = buildJsonObject {
+        put("type", "reasoning")
+        put("id", reasoningId())
+        put("status", status)
+        put("summary", JsonArray(emptyList()))
+        val content = if (status == "in_progress") emptyList() else listOf(reasoningPart(text))
+        put("content", JsonArray(content))
+    }
+
+    private fun reasoningPart(text: String) = buildJsonObject {
+        put("type", "reasoning_text")
+        put("text", text)
+    }
+
+    private fun reasoningId() = "rs_${requireNotNull(source).id}"
 
     private fun messageItem(status: String) = buildJsonObject {
         put("type", "message")
@@ -177,9 +244,9 @@ internal class ChatToResponsesStream : StreamTranslation {
             put("item", item)
         }
 
-    private fun contentEvent(phase: String, index: Int, payload: JsonObjectBuilder.() -> Unit) =
+    private fun contentEvent(phase: String, outputIndex: Int, index: Int, payload: JsonObjectBuilder.() -> Unit) =
         event("response.$phase") {
-            put("output_index", 0)
+            put("output_index", outputIndex)
             put("item_id", messageId())
             put("content_index", index)
             payload()
@@ -261,7 +328,7 @@ internal class ResponsesToChatStream(private val includeUsage: Boolean) : Stream
                 add(SseFrame(data = "[DONE]"))
                 completed = true
             }
-            "response.output_text.annotation.added" -> unsupported("Use a native Responses route for output annotations")
+            "response.output_text.annotation.added" -> Unit
         }
     }
 
@@ -279,7 +346,7 @@ internal class ResponsesToChatStream(private val includeUsage: Boolean) : Stream
     private fun emitTool(frames: MutableList<SseFrame>, item: JsonObject) {
         val callId = item.requiredText("call_id")
         if (callId in emittedCalls) return
-        val arguments = item.requiredText("arguments")
+        val arguments = (item.text("arguments") ?: "").ifEmpty { "{}" }
         if (arguments.length > MAX_STREAM_CONTENT) unsupported("Streamed tool arguments exceed their size limit")
         parseObject(arguments)
         val call = chatToolCall(callId, item.requiredText("name"), arguments)

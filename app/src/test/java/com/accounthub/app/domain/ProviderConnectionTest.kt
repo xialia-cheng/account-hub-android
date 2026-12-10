@@ -163,4 +163,119 @@ class ProviderConnectionTest {
             chain.proceed(request.newBuilder().url(url).build())
         }
         .build()
+
+    @Test
+    fun customProbePreservesBalanceWhenLimitMissingOrZeroAndParsesOffsetReset() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    when (request.path) {
+                        "/v1/billing" -> MockResponse().setBody("""{"data":{"remaining":42.5,"limit":0,"reset":"2026-12-10T08:00:00+08:00"}}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+            }
+            val adapter = QuotaProbeAdapter(localHttp(server))
+            val acc = account(BillingProbe.CUSTOM).copy(
+                customBillingProbe = CustomBillingProbe(
+                    path = "/v1/billing",
+                    remainingPointer = "/data/remaining",
+                    currency = "USD",
+                    limitPointer = "/data/limit",
+                    resetAtPointer = "/data/reset",
+                ),
+            )
+            val result = adapter.probe(acc, "sk-test-valid")
+            assertEquals(1, result.balances.size)
+            assertEquals(42.5, result.balances.single().amount, 0.001)
+            assertEquals("USD", result.balances.single().currency)
+            assertTrue(result.windows.isEmpty())
+
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse().setBody("""{"data":{"remaining":50,"limit":100,"reset":"2026-12-10T08:00:00+08:00"}}""")
+            }
+            val withWindow = adapter.probe(acc, "sk-test-valid")
+            assertEquals(
+                java.time.OffsetDateTime.parse("2026-12-10T08:00:00+08:00").toInstant().toEpochMilli(),
+                withWindow.windows.single().resetAtEpochMs,
+            )
+        }
+    }
+
+    @Test
+    fun siliconFlowRejectsNonSiliconFlowHostWithoutNetworkCall() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"data":{"totalBalance":99.0}}"""))
+            val adapter = QuotaProbeAdapter(localHttp(server))
+            val result = adapter.probe(account(BillingProbe.SILICONFLOW), "sk-test-valid")
+            assertEquals(0, server.requestCount)
+            assertEquals(BillingProbe.LOCAL, result.source)
+        }
+    }
+
+    @Test
+    fun providerApiRootTranslatesProxyVersionsWithoutMutatingOfficialGoogleRoot() {
+        val proxyV1Beta = com.accounthub.app.domain.adapter.providerBase("https://proxy.example.com/v1beta")
+        assertEquals(
+            "https://proxy.example.com/v1",
+            com.accounthub.app.domain.adapter.providerApiRoot(proxyV1Beta, RelayRoute.CHAT).build().toString(),
+        )
+        assertEquals(
+            "https://proxy.example.com/v1",
+            com.accounthub.app.domain.adapter.providerApiRoot(proxyV1Beta, RelayRoute.MESSAGES).build().toString(),
+        )
+        val proxyV1 = com.accounthub.app.domain.adapter.providerBase("https://proxy.example.com/v1")
+        assertEquals(
+            "https://proxy.example.com/v1beta",
+            com.accounthub.app.domain.adapter.providerApiRoot(proxyV1, RelayRoute.GEMINI).build().toString(),
+        )
+        val officialGoogle = com.accounthub.app.domain.adapter.providerBase("https://generativelanguage.googleapis.com/v1")
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1",
+            com.accounthub.app.domain.adapter.providerApiRoot(officialGoogle, RelayRoute.GEMINI).build().toString(),
+        )
+    }
+
+    @Test
+    fun tokenRunwayFromBalanceGuardsNonFiniteAndOverflowValues() {
+        val tinyRate = com.accounthub.app.domain.estimator.ModelRate("USD", inputPerMillion = 1e-12, outputPerMillion = 1e-12)
+        assertNull(TokenRunwayEstimator.fromBalance(Double.NaN, "USD", tinyRate, 0.25))
+        assertNull(TokenRunwayEstimator.fromBalance(Double.POSITIVE_INFINITY, "USD", tinyRate, 0.25))
+        assertNull(TokenRunwayEstimator.fromBalance(1e30, "USD", tinyRate, 0.25))
+    }
+
+    @Test
+    fun resetDetectorHandlesNullLastObservedAndExpiredUnperiodedReset() {
+        val prevNoLastObserved = com.accounthub.app.domain.model.QuotaWindow(
+            id = "w1",
+            label = "Daily",
+            percent = 40,
+            lastObservedPercent = null,
+            periodMs = 60_000L,
+            resetAtEpochMs = null,
+        )
+        val jumped = com.accounthub.app.domain.estimator.ResetDetector.observe(
+            prevNoLastObserved,
+            com.accounthub.app.domain.model.QuotaWindow(id = "w1", label = "Daily", percent = 90),
+            now = 10_000L,
+        )
+        assertTrue(jumped.justReset)
+        assertEquals(70_000L, jumped.resetAtEpochMs)
+
+        val prevExpiredNoPeriod = com.accounthub.app.domain.model.QuotaWindow(
+            id = "w2",
+            label = "Custom",
+            percent = 30,
+            lastObservedPercent = 30,
+            periodMs = null,
+            resetAtEpochMs = 5_000L,
+        )
+        val afterExpiry = com.accounthub.app.domain.estimator.ResetDetector.observe(
+            prevExpiredNoPeriod,
+            com.accounthub.app.domain.model.QuotaWindow(id = "w2", label = "Custom", percent = 30),
+            now = 6_000L,
+        )
+        assertTrue(afterExpiry.justReset)
+        assertNull(afterExpiry.resetAtEpochMs)
+    }
 }

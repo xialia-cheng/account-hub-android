@@ -137,14 +137,19 @@ fun formatResetTime(resetAtEpochMs: Long?, justReset: Boolean, nowMs: Long = Sys
 }
 
 fun formatBalance(balance: MonetaryBalance): String {
-    val symbol = when (balance.currency.uppercase(Locale.US)) {
+    val code = balance.currency.uppercase(Locale.US)
+    val symbol = when (code) {
         "USD" -> "$"
         "CNY", "RMB" -> "¥"
         "EUR" -> "€"
         "GBP" -> "£"
-        else -> "${balance.currency} "
+        else -> ""
     }
-    return String.format(Locale.US, "%s%.2f %s", symbol, balance.amount, balance.currency.uppercase(Locale.US))
+    return if (symbol.isNotEmpty()) {
+        String.format(Locale.US, "%s%.2f %s", symbol, balance.amount, code)
+    } else {
+        String.format(Locale.US, "%.2f %s", balance.amount, code)
+    }
 }
 
 fun formatKiB(kib: Long): String {

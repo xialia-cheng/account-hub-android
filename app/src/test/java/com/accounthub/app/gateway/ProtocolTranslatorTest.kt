@@ -115,4 +115,127 @@ class ProtocolTranslatorTest {
         assertEquals(47, window.percent)
         assertEquals(63_500L, window.resetAtEpochMs)
     }
+
+    @Test
+    fun responsesToolCallsAndChatImagesTranslateAndUnsupportedRoutesFailSafely() {
+        val translator = com.accounthub.app.gateway.ProtocolTranslator()
+        val responsesToolBody = com.accounthub.app.data.preset.appJson.parseToJsonElement(
+            """
+            {
+              "model": "gpt-4.1",
+              "input": [
+                {
+                  "type": "message",
+                  "role": "user",
+                  "content": [
+                    {"type": "input_text", "text": "Look up status"}
+                  ]
+                },
+                {
+                  "type": "function_call",
+                  "call_id": "call_1",
+                  "name": "lookup",
+                  "arguments": "{\"q\":\"ok\"}"
+                },
+                {
+                  "type": "function_call_output",
+                  "call_id": "call_1",
+                  "output": "done"
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val chatReq = translator.request(
+            com.accounthub.app.domain.model.RelayRoute.RESPONSES,
+            com.accounthub.app.domain.model.RelayRoute.CHAT,
+            responsesToolBody,
+            "gpt-4.1",
+        )
+        org.junit.Assert.assertTrue(chatReq.toString().contains("tool_calls"))
+        org.junit.Assert.assertTrue(chatReq.toString().contains("lookup"))
+        org.junit.Assert.assertTrue(chatReq.toString().contains("\"role\":\"tool\""))
+
+        val msgReq = translator.request(
+            com.accounthub.app.domain.model.RelayRoute.RESPONSES,
+            com.accounthub.app.domain.model.RelayRoute.MESSAGES,
+            responsesToolBody,
+            "claude-sonnet-4-6",
+        )
+        org.junit.Assert.assertTrue(msgReq.toString().contains("tool_use"))
+        org.junit.Assert.assertTrue(msgReq.toString().contains("tool_result"))
+
+        val chatImageBody = com.accounthub.app.data.preset.appJson.parseToJsonElement(
+            """
+            {
+              "model": "gpt-4o",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {"type": "text", "text": "Inspect"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val msgImageReq = translator.request(
+            com.accounthub.app.domain.model.RelayRoute.CHAT,
+            com.accounthub.app.domain.model.RelayRoute.MESSAGES,
+            chatImageBody,
+            "claude-sonnet-4-6",
+        )
+        val msgImageJson = msgImageReq.toString()
+        org.junit.Assert.assertTrue(msgImageJson.contains("\"type\":\"image\""))
+        org.junit.Assert.assertTrue(msgImageJson.contains("\"type\":\"base64\""))
+        org.junit.Assert.assertTrue(msgImageJson.contains("AAAA"))
+
+        val responsesTextBody = com.accounthub.app.data.preset.appJson.parseToJsonElement(
+            """{"model":"gemini-2.5-pro","input":"Hello Gemini"}""",
+        ) as kotlinx.serialization.json.JsonObject
+        val geminiTextReq = translator.request(
+            com.accounthub.app.domain.model.RelayRoute.RESPONSES,
+            com.accounthub.app.domain.model.RelayRoute.GEMINI,
+            responsesTextBody,
+            "gemini-2.5-pro",
+        )
+        org.junit.Assert.assertTrue(geminiTextReq.toString().contains("Hello Gemini"))
+
+        val responsesImageBody = com.accounthub.app.data.preset.appJson.parseToJsonElement(
+            """
+            {
+              "model": "gpt-4.1",
+              "input": [
+                {
+                  "type": "message",
+                  "role": "user",
+                  "content": [
+                    {"type": "input_text", "text": "Inspect image"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        org.junit.Assert.assertThrows(com.accounthub.app.gateway.UnsupportedTranslation::class.java) {
+            translator.request(
+                com.accounthub.app.domain.model.RelayRoute.RESPONSES,
+                com.accounthub.app.domain.model.RelayRoute.CHAT,
+                responsesImageBody,
+                "gpt-4.1",
+            )
+        }
+        org.junit.Assert.assertThrows(com.accounthub.app.gateway.UnsupportedTranslation::class.java) {
+            translator.request(
+                com.accounthub.app.domain.model.RelayRoute.RESPONSES,
+                com.accounthub.app.domain.model.RelayRoute.GEMINI,
+                responsesToolBody,
+                "gemini-2.5-pro",
+            )
+        }
+    }
 }

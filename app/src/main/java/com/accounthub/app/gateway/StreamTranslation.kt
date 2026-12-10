@@ -16,19 +16,19 @@ internal interface StreamTranslation {
 internal fun streamTranslation(
     from: RelayRoute,
     to: RelayRoute,
-    includeChatUsage: Boolean = false,
+    includeChatUsage: Boolean? = null,
 ): StreamTranslation = when (from to to) {
     RelayRoute.CHAT to RelayRoute.MESSAGES -> ChatToMessages()
-    RelayRoute.MESSAGES to RelayRoute.CHAT -> MessagesToChat()
-    RelayRoute.GEMINI to RelayRoute.CHAT -> GeminiToChatStream()
+    RelayRoute.MESSAGES to RelayRoute.CHAT -> MessagesToChat(includeChatUsage ?: true)
+    RelayRoute.GEMINI to RelayRoute.CHAT -> GeminiToChatStream(includeChatUsage ?: true)
     RelayRoute.CHAT to RelayRoute.GEMINI -> ChatToGeminiStream()
     RelayRoute.CHAT to RelayRoute.RESPONSES -> ChatToResponsesStream()
-    RelayRoute.RESPONSES to RelayRoute.CHAT -> ResponsesToChatStream(includeChatUsage)
+    RelayRoute.RESPONSES to RelayRoute.CHAT -> ResponsesToChatStream(includeChatUsage ?: false)
     else -> {
         if (from != to && from != RelayRoute.CHAT && to != RelayRoute.CHAT) {
             ChainedStreamTranslation(
                 first = streamTranslation(from, RelayRoute.CHAT, includeChatUsage = true),
-                second = streamTranslation(RelayRoute.CHAT, to, includeChatUsage = includeChatUsage),
+                second = streamTranslation(RelayRoute.CHAT, to, includeChatUsage = includeChatUsage ?: false),
             )
         } else {
             unsupported("Unsupported stream conversion")
@@ -73,28 +73,11 @@ private class ChatToMessages : StreamTranslation {
         if (completed || frame.isPing) return@buildList
         if (frame.data == "[DONE]") {
             if (!started || finishReason == null) unsupported("Chat stream ended before completion")
-            closeBlock(this)
-            for (tool in tools.values) {
-                addToolBlock(index++, tool)
-            }
-            add(
-                messageEvent("message_delta") {
-                    put(
-                        "delta",
-                        buildJsonObject {
-                            put("stop_reason", messagesStop(finishReason))
-                            put("stop_sequence", JsonNull)
-                        },
-                    )
-                    put("usage", buildJsonObject { put("output_tokens", usage.output) })
-                },
-            )
-            add(messageEvent("message_stop"))
-            completed = true
+            addAll(finish())
             return@buildList
         }
         val data = parseObject(frame.data)
-        if ("error" in data) unsupported("Upstream returned a streaming error")
+        if (data.streamError() != null) unsupported("Upstream returned a streaming error")
         usage = usage.merge(Usage.from(data))
         val choices = data.objects("choices")
         if (choices.size > 1) unsupported("Expected one streamed completion choice")
@@ -126,11 +109,35 @@ private class ChatToMessages : StreamTranslation {
         delta?.text("content")?.takeIf(String::isNotEmpty)?.let { textDelta(this, "text", it) }
         delta?.objects("tool_calls")?.forEach { call ->
             val i = call.integer("index") ?: unsupported("Tool delta is missing an index")
-            require(i < 128) { "Too many streamed tool calls" }
+            if (i >= 128) unsupported("Too many streamed tool calls")
             val tool = tools.getOrPut(i) { ToolFragments() }
             tool.append(call.text("id"), call.obj("function"))
         }
         finishReason = choice.text("finish_reason") ?: finishReason
+    }
+
+    override fun end(): List<SseFrame> =
+        if (!completed && started && finishReason != null) finish() else emptyList()
+
+    private fun finish(): List<SseFrame> = buildList {
+        closeBlock(this)
+        for (tool in tools.values) {
+            addToolBlock(index++, tool)
+        }
+        add(
+            messageEvent("message_delta") {
+                put(
+                    "delta",
+                    buildJsonObject {
+                        put("stop_reason", messagesStop(finishReason))
+                        put("stop_sequence", JsonNull)
+                    },
+                )
+                put("usage", buildJsonObject { put("output_tokens", usage.output) })
+            },
+        )
+        add(messageEvent("message_stop"))
+        completed = true
     }
 
     private fun MutableList<SseFrame>.addToolBlock(index: Int, tool: ToolFragments) {
@@ -183,7 +190,7 @@ private class ChatToMessages : StreamTranslation {
     }
 }
 
-private class MessagesToChat : StreamTranslation {
+private class MessagesToChat(private val includeUsage: Boolean = true) : StreamTranslation {
     private data class Pending(val position: Int, val id: String, val name: String, val arguments: StringBuilder)
 
     private val tools = mutableMapOf<Int, Pending>()
@@ -219,6 +226,7 @@ private class MessagesToChat : StreamTranslation {
                 when (block.text("type")) {
                     "text" -> block.text("text")?.takeIf(String::isNotEmpty)?.let { add(text("content", it)) }
                     "thinking" -> block.text("thinking")?.takeIf(String::isNotEmpty)?.let { add(text("reasoning_content", it)) }
+                    "redacted_thinking" -> Unit
                     "tool_use" -> {
                         val index = data.integer("index") ?: unsupported("Missing block index")
                         if (index in tools || nextTool >= 128) unsupported("Invalid tool block index")
@@ -258,7 +266,7 @@ private class MessagesToChat : StreamTranslation {
             "message_stop" -> {
                 if (tools.isNotEmpty() || stop == null) unsupported("Incomplete Messages stream")
                 add(chunk(buildJsonObject {}, chatStop(stop)))
-                add(chunk(buildJsonObject {}, finalUsage = true))
+                if (includeUsage) add(chunk(buildJsonObject {}, finalUsage = true))
                 add(SseFrame(data = "[DONE]"))
                 completed = true
             }
@@ -302,8 +310,13 @@ internal class ToolFragments {
     private val arguments = StringBuilder()
 
     fun append(idPart: String?, function: JsonObject?) {
-        idPart?.let(id::append)
-        function?.text("name")?.let(name::append)
+        if (!idPart.isNullOrEmpty() && !(id.length > 1 && id.toString() == idPart)) {
+            id.append(idPart)
+        }
+        val namePart = function?.text("name")
+        if (!namePart.isNullOrEmpty() && !(name.length > 1 && name.toString() == namePart)) {
+            name.append(namePart)
+        }
         function?.text("arguments")?.let(arguments::append)
         if (arguments.length > MAX_ARGUMENTS_LENGTH || name.length > 256 || id.length > 512) {
             unsupported("Streamed tool call exceeds its size limit")

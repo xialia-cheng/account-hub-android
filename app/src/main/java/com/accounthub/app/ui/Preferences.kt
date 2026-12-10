@@ -1,8 +1,10 @@
 package com.accounthub.app.ui
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -12,6 +14,7 @@ import com.accounthub.app.domain.model.FontScale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.security.GeneralSecurityException
 import java.util.UUID
 
 enum class ThemePreference { SYSTEM, LIGHT, DARK }
@@ -24,7 +27,10 @@ data class HubPreferences(
     val hasGithubUpdateToken: Boolean = false,
 )
 
-private val Context.hubDataStore by preferencesDataStore("account_hub")
+private val Context.hubDataStore by preferencesDataStore(
+    name = "account_hub",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 internal class Preferences(
     context: Context,
@@ -64,19 +70,40 @@ internal class Preferences(
     }
 
     suspend fun relayToken(): String {
-        val data = store.edit { prefs ->
+        var plaintext: String? = null
+        store.edit { prefs ->
             val current = prefs[token]
-            if (current == null) {
+            val decrypted = current?.let { stored ->
+                try {
+                    cipher.decrypt(stored).takeIf(String::isNotBlank)
+                } catch (_: GeneralSecurityException) {
+                    null
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }
+            if (decrypted != null) {
+                plaintext = decrypted
+            } else {
                 val generated = UUID.randomUUID().toString() + UUID.randomUUID().toString()
                 prefs[token] = cipher.encrypt(generated)
+                plaintext = generated
             }
         }
-        return cipher.decrypt(requireNotNull(data[token]))
+        return requireNotNull(plaintext)
     }
 
     suspend fun githubUpdateToken(): String? {
-        val encrypted = store.data.first()[githubToken]
-        return encrypted?.takeIf(String::isNotBlank)?.let { runCatching { cipher.decrypt(it) }.getOrNull() }
+        val encrypted = store.data.first()[githubToken]?.takeIf(String::isNotBlank) ?: return null
+        return try {
+            cipher.decrypt(encrypted).takeIf(String::isNotBlank)
+        } catch (_: GeneralSecurityException) {
+            store.edit { it.remove(githubToken) }
+            null
+        } catch (_: IllegalArgumentException) {
+            store.edit { it.remove(githubToken) }
+            null
+        }
     }
 
     suspend fun setGithubUpdateToken(raw: String?) {

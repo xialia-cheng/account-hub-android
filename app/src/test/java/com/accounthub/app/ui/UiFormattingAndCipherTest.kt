@@ -293,4 +293,44 @@ class UiFormattingAndCipherTest {
         scheduler.clearCooldown("b")
         assertEquals(null, scheduler.snapshot()["b"])
     }
+
+    @Test
+    fun formatBalanceDoesNotDuplicateUnknownCurrencyCode() {
+        val jpy = com.accounthub.app.domain.adapter.MonetaryBalance(100.0, "JPY")
+        assertEquals("100.00 JPY", com.accounthub.app.ui.components.formatBalance(jpy))
+    }
+
+    @Test
+    fun totpAndExtractSecretSupportNonMultipleOfEightAndStripFragments() {
+        // 20-char Base32 (not divisible by 8) with hyphens and whitespace
+        val code20 = com.accounthub.app.domain.adapter.TotpGenerator.generate("JBSW-Y3DP EHPK-3PXP JBSW", 59L)
+        assertEquals(6, code20.length)
+        // 26-char Base32
+        val code26 = com.accounthub.app.domain.adapter.TotpGenerator.generate("JBSWY3DPEHPK3PXPJBSWY3DPEH", 59L)
+        assertEquals(6, code26.length)
+
+        assertEquals(
+            "JBSWY3DPEHPK3PXP",
+            com.accounthub.app.ui.components.extractTotpSecret(
+                "otpauth://totp/Test?secret=JBSW-Y3DP%20EHPK3PXP&issuer=Hub#section",
+            ),
+        )
+        assertEquals(
+            "",
+            com.accounthub.app.ui.components.extractTotpSecret("otpauth://totp/Test?issuer=NoSecret"),
+        )
+    }
+
+    @Test
+    fun semverIsNewerReleaseAndHeaderSecretValidationWorkProperly() {
+        assertTrue(com.accounthub.app.update.isNewerRelease("v1.0.10", 109, "1.0.9"))
+        assertTrue(com.accounthub.app.update.isNewerRelease("v1.1.0", 110, "1.0.10"))
+        assertEquals(false, com.accounthub.app.update.isNewerRelease("v1.0.10", 110, "1.0.10"))
+
+        assertTrue(com.accounthub.app.util.isValidHeaderSecret("sk-valid_token.123"))
+        assertEquals(false, com.accounthub.app.util.isValidHeaderSecret("sk-bad\ntoken"))
+        assertEquals(false, com.accounthub.app.util.isValidHeaderSecret("sk-bad\rtoken"))
+        assertEquals(false, com.accounthub.app.util.isValidHeaderSecret("sk bad"))
+        assertEquals(false, com.accounthub.app.util.isValidHeaderSecret("sk-密钥"))
+    }
 }

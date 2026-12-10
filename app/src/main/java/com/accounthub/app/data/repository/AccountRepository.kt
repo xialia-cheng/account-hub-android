@@ -17,10 +17,15 @@ import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.CustomBillingProbe
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import okhttp3.HttpUrl.Companion.toHttpUrl
+
+class CredentialDecryptionException(message: String, cause: Throwable? = null) :
+    IllegalStateException(message, cause)
 
 interface AccountRepository {
     val accounts: Flow<List<Account>>
@@ -50,15 +55,20 @@ internal class RoomAccountRepository(
 ) : AccountRepository {
     private val accountsDao = database.accounts()
     private val logsDao = database.logs()
+    private val observedRows = accountsDao.observe()
 
-    override val accounts = accountsDao.observe().map { rows -> rows.map { it.toDomain() } }
+    override val accounts: Flow<List<Account>> = observedRows
+        .map { rows -> rows.map { it.toDomain() } }
+        .flowOn(Dispatchers.IO)
 
-    override val credentialPresence: Flow<Map<String, Boolean>> = accountsDao.observe().map { rows ->
-        rows.associate { row ->
-            val present = runCatching { decodeCredentials(row.credentialsJson).hasAnySecret() }.getOrDefault(false)
-            row.id to present
+    override val credentialPresence: Flow<Map<String, Boolean>> = observedRows
+        .map { rows ->
+            rows.associate { row ->
+                val present = runCatching { decodeCredentials(row.credentialsJson).hasAnySecret() }.getOrDefault(false)
+                row.id to present
+            }
         }
-    }
+        .flowOn(Dispatchers.IO)
 
     override fun logs(limit: Int) = logsDao.observe(limit.coerceIn(1, 1000)).map { rows ->
         rows.map { row ->
@@ -67,7 +77,7 @@ internal class RoomAccountRepository(
                 row.accountId, row.latencyMs, row.promptTokens, row.completionTokens, row.statusCode,
             )
         }
-    }
+    }.flowOn(Dispatchers.IO)
 
     override suspend fun find(id: String) = accountsDao.find(id)?.toDomain()
 
@@ -88,12 +98,25 @@ internal class RoomAccountRepository(
         require(account.poolIds.all(String::isNotBlank) && (!account.relayEnabled || account.poolIds.isNotEmpty()))
         database.withTransaction {
             val current = accountsDao.find(account.id)
-            val stored = if (current != null && current.lastCheckedAt > account.lastCheckedAt) {
+            val stored = if (current != null && current.lastCheckedAt >= account.lastCheckedAt) {
                 account.copy(lastCheckedAt = current.lastCheckedAt, quotas = current.toDomain().quotas)
             } else {
                 account
             }
-            val existingCreds = current?.let { runCatching { decodeCredentials(it.credentialsJson) }.getOrNull() }
+            val existingCreds = current?.let { row ->
+                if (row.credentialsJson.isBlank()) {
+                    Credentials()
+                } else {
+                    try {
+                        decodeCredentials(row.credentialsJson)
+                    } catch (err: Exception) {
+                        if (credentials != null) {
+                            throw CredentialDecryptionException("无法读取已有加密凭证，已中止覆盖保存", err)
+                        }
+                        null
+                    }
+                }
+            }
             val nextCredentialsJson = when {
                 credentials != null -> encodeCredentials(mergeCredentials(existingCreds, credentials))
                 current != null -> current.credentialsJson
@@ -125,7 +148,7 @@ internal class RoomAccountRepository(
     ) {
         database.withTransaction {
             val current = accountsDao.find(id)?.toDomain() ?: return@withTransaction
-            if (checkedAt > current.lastCheckedAt) {
+            if (checkedAt >= current.lastCheckedAt) {
                 val next = transform(current) ?: return@withTransaction
                 accountsDao.updateQuotas(id, appJson.encodeToString(next), checkedAt)
             }

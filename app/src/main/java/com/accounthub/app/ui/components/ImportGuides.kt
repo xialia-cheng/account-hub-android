@@ -24,7 +24,7 @@ fun sanitizeAppPassword(raw: String): String =
 fun extractTotpSecret(raw: String): String {
     val trimmed = raw.trim()
     val extracted = if (trimmed.startsWith("otpauth://", ignoreCase = true)) {
-        val query = trimmed.substringAfter('?', "")
+        val query = trimmed.substringBefore('#').substringAfter('?', "")
         val secretParam = query.split('&')
             .firstOrNull { it.startsWith("secret=", ignoreCase = true) }
             ?.substringAfter('=')
@@ -32,7 +32,7 @@ fun extractTotpSecret(raw: String): String {
             runCatching { URLDecoder.decode(secretParam, StandardCharsets.UTF_8.name()) }
                 .getOrDefault(secretParam)
         } else {
-            trimmed
+            ""
         }
     } else {
         trimmed

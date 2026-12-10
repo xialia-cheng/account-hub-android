@@ -254,4 +254,44 @@ class RelayIntegrationTest {
         }
         override suspend fun tokensUsed(id: String, after: Long, until: Long, modelId: String?) = 0L
     }
+
+    @Test
+    fun schedulerForgetAndSseCrlfAndTruncatedEventBehaveSafely() {
+        var nowMs = Long.MAX_VALUE - 500L
+        val scheduler = com.accounthub.app.gateway.AccountScheduler(clock = { nowMs })
+        val account = com.accounthub.app.domain.model.Account(
+            id = "acc-edge",
+            presetId = "openai",
+            title = "Edge",
+            category = com.accounthub.app.domain.model.Category.API,
+            authType = com.accounthub.app.domain.model.AuthType.API_KEY,
+            baseUrl = "https://api.example.com/v1",
+        )
+        val candidate = com.accounthub.app.gateway.AccountScheduler.Candidate(
+            account = account,
+            route = com.accounthub.app.domain.model.RelayRoute.CHAT,
+            hops = 0,
+            model = "gpt-4o",
+        )
+        val lease = requireNotNull(scheduler.acquire(listOf(candidate), null))
+        lease.coolDown(60_000L)
+        org.junit.Assert.assertTrue((scheduler.snapshot()["acc-edge"]?.cooldownRemainingMs ?: 0L) > 0L)
+        lease.close()
+        lease.close()
+        org.junit.Assert.assertEquals(0, scheduler.snapshot()["acc-edge"]?.inflight)
+        scheduler.forgetAccount("acc-edge")
+        org.junit.Assert.assertNull(scheduler.snapshot()["acc-edge"])
+
+        val validSse = "event: msg\r\ndata: line1\r\ndata: line2\r\n\r\n"
+        val reader = com.accounthub.app.gateway.SseReader(okio.Buffer().writeUtf8(validSse))
+        val frame = requireNotNull(reader.read())
+        org.junit.Assert.assertEquals("msg", frame.event)
+        org.junit.Assert.assertEquals("line1\nline2", frame.data)
+        org.junit.Assert.assertNull(reader.read())
+
+        val truncatedReader = com.accounthub.app.gateway.SseReader(okio.Buffer().writeUtf8("data: partial\n"))
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+            truncatedReader.read()
+        }
+    }
 }

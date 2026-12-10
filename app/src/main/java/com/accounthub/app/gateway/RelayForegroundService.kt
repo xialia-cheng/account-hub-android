@@ -13,27 +13,29 @@ import android.os.IBinder
 import com.accounthub.app.AccountHubApplication
 import com.accounthub.app.R
 import com.accounthub.app.ui.MainActivity
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 
 class RelayForegroundService : Service() {
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     @Volatile
     private var activePort: Int = DEFAULT_PORT
+
+    @Volatile
+    private var stopping: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopRelayAndSelf(intent.getIntExtra(EXTRA_PORT, activePort))
+        if (intent == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (intent.action == ACTION_STOP) {
+            val port = intent.getIntExtra(EXTRA_PORT, activePort)
+            stopSyncAndRelay(startId, port)
             return START_NOT_STICKY
         }
 
-        val port = intent?.getIntExtra(EXTRA_PORT, DEFAULT_PORT) ?: return START_NOT_STICKY
+        val port = intent.getIntExtra(EXTRA_PORT, DEFAULT_PORT)
+        stopping = false
         activePort = port
         ensureChannel()
         val notification = buildNotification(port)
@@ -50,24 +52,22 @@ class RelayForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopRelayAndSelf(activePort)
+        stopSyncAndRelay(startId, activePort)
     }
 
     override fun onDestroy() {
-        serviceScope.cancel()
+        val app = application as? AccountHubApplication
+        if (!stopping && app?.relay?.runningPort != null) {
+            app.stopRelayFromService(activePort)
+        }
         super.onDestroy()
     }
 
-    private fun stopRelayAndSelf(port: Int) {
-        val app = application as? AccountHubApplication
-        serviceScope.launch {
-            runCatching {
-                app?.relay?.stop()
-                app?.preferences?.setRelay(false, port)
-            }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
+    private fun stopSyncAndRelay(startId: Int, port: Int) {
+        stopping = true
+        (application as? AccountHubApplication)?.stopRelayFromService(port)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
     }
 
     private fun ensureChannel() {
@@ -124,13 +124,12 @@ class RelayForegroundService : Service() {
         private const val EXTRA_PORT = "extra_port"
         private const val ACTION_STOP = "com.accounthub.app.action.STOP_RELAY"
 
-        fun start(context: Context, port: Int) {
+        fun start(context: Context, port: Int): Result<Unit> = runCatching {
             val intent = Intent(context, RelayForegroundService::class.java).apply {
                 putExtra(EXTRA_PORT, port)
             }
-            runCatching {
-                context.startForegroundService(intent)
-            }
+            context.startForegroundService(intent)
+            Unit
         }
 
         fun stop(context: Context) {

@@ -2,6 +2,7 @@ package com.accounthub.app.ui
 
 import android.app.Activity
 import android.os.Build
+import android.os.PowerManager
 
 internal data class DisplayModeCandidate(
     val modeId: Int,
@@ -23,6 +24,8 @@ internal fun selectBestDisplayMode(
 
 fun Activity.enableHighRefreshRate() {
     runCatching {
+        val powerManager = getSystemService(PowerManager::class.java)
+        if (powerManager?.isPowerSaveMode == true) return
         val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display
         } else {
@@ -46,10 +49,7 @@ fun Activity.enableHighRefreshRate() {
         ) ?: return
 
         val attrs = window.attributes
-        if (best.refreshRate > 60.5f &&
-            (attrs.preferredDisplayModeId != best.modeId || attrs.preferredRefreshRate < best.refreshRate)
-        ) {
-            attrs.preferredDisplayModeId = best.modeId
+        if (best.refreshRate > 60.5f && attrs.preferredRefreshRate < best.refreshRate) {
             attrs.preferredRefreshRate = best.refreshRate
             window.attributes = attrs
         }

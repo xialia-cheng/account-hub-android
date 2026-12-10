@@ -10,12 +10,13 @@ import java.util.UUID
 
 internal object GeminiTranslation {
     fun fromChat(body: JsonObject): JsonObject {
-        body.allow("model", "messages", "stream", "stream_options", "temperature", "top_p", "max_tokens", "max_completion_tokens", "stop")
+        body.allow("model", "messages", "stream", "stream_options", "temperature", "top_p", "max_tokens", "max_completion_tokens", "stop", "tools", "tool_choice", "parallel_tool_calls")
         val contents = mutableListOf<JsonElement>()
         val instructions = mutableListOf<JsonElement>()
         for (message in body.objects("messages")) {
-            message.allow("role", "content")
-            val text = textPart(message.requiredText("content"))
+            message.allow("role", "content", "name")
+            val textValue = chatTextContent(message.nonNull("content")) ?: unsupported("Responses conversion requires text")
+            val text = textPart(textValue)
             when (message.text("role")) {
                 "user" -> contents += content("user", listOf(text))
                 "assistant" -> contents += content("model", listOf(text))
@@ -28,19 +29,21 @@ internal object GeminiTranslation {
             put("contents", JsonArray(contents))
             if (instructions.isNotEmpty()) put("systemInstruction", content("user", instructions))
             val config = buildJsonObject {
-                body["temperature"]?.let { put("temperature", it) }
-                body["top_p"]?.let { put("topP", it) }
-                (body["max_completion_tokens"] ?: body["max_tokens"])?.let { put("maxOutputTokens", it) }
-                body["stop"]?.let { put("stopSequences", if (it is JsonArray) it else JsonArray(listOf(it))) }
+                body.nonNull("temperature")?.let { put("temperature", it) }
+                body.nonNull("top_p")?.let { put("topP", it) }
+                (body.nonNull("max_completion_tokens") ?: body.nonNull("max_tokens"))?.let { put("maxOutputTokens", it) }
+                body.nonNull("stop")?.let { put("stopSequences", if (it is JsonArray) it else JsonArray(listOf(it))) }
             }
             if (config.isNotEmpty()) put("generationConfig", config)
         }
     }
 
-    fun toChat(body: JsonObject): JsonObject {
-        body.allow("model", "contents", "systemInstruction", "generationConfig")
+    fun toChat(body: JsonObject, streaming: Boolean = false): JsonObject {
+        body.allow("model", "contents", "systemInstruction", "system_instruction", "generationConfig")
         val messages = buildList {
-            body.obj("systemInstruction")?.let { add(chatMessage("developer", text(it))) }
+            (body.obj("systemInstruction") ?: body.obj("system_instruction"))?.let {
+                add(chatMessage("developer", text(it)))
+            }
             for (item in body.objects("contents")) {
                 val role = when (item.text("role")) {
                     "model" -> "assistant"
@@ -54,12 +57,16 @@ internal object GeminiTranslation {
         return buildJsonObject {
             put("model", body.requiredText("model"))
             put("messages", JsonArray(messages))
+            if (streaming) {
+                put("stream", true)
+                put("stream_options", buildJsonObject { put("include_usage", true) })
+            }
             body.obj("generationConfig")?.let { config ->
                 config.allow("temperature", "topP", "maxOutputTokens", "stopSequences")
-                config["temperature"]?.let { put("temperature", it) }
-                config["topP"]?.let { put("top_p", it) }
-                config["maxOutputTokens"]?.let { put("max_completion_tokens", it) }
-                config["stopSequences"]?.let { put("stop", it) }
+                config.nonNull("temperature")?.let { put("temperature", it) }
+                config.nonNull("topP")?.let { put("top_p", it) }
+                config.nonNull("maxOutputTokens")?.let { put("max_completion_tokens", it) }
+                config.nonNull("stopSequences")?.let { put("stop", it) }
             }
         }
     }
@@ -96,13 +103,17 @@ internal object GeminiTranslation {
     fun readParts(content: JsonObject?): Pair<String, String> {
         if (content == null) return "" to ""
         val parts = content.objects("parts")
-        parts.forEach { it.allow("text", "thought") }
+        parts.forEach { it.allow("text", "thought", "thoughtSignature") }
         val (thoughts, answer) = parts.partition { it.bool("thought") }
-        return answer.joinToString("") { it.requiredText("text") } to thoughts.joinToString("") { it.requiredText("text") }
+        val answerText = answer.mapNotNull { it.text("text") }.joinToString("")
+        val thoughtText = thoughts.mapNotNull { it.text("text") }.joinToString("")
+        return answerText to thoughtText
     }
 
     fun parts(message: JsonObject): List<JsonObject> {
-        if ("tool_calls" in message || "refusal" in message && message["refusal"] != JsonNull) unsupported("Use a native route for non-text Chat results")
+        if (message.objects("tool_calls").isNotEmpty() || message.nonNull("refusal") != null) {
+            unsupported("Use a native route for non-text Chat results")
+        }
         return listOfNotNull(
             message.text("reasoning_content")?.takeIf(String::isNotEmpty)?.let { textPart(it, thought = true) },
             message.text("content")?.takeIf(String::isNotEmpty)?.let(::textPart),
@@ -180,7 +191,7 @@ internal object GeminiTranslation {
     }
 }
 
-internal class GeminiToChatStream : StreamTranslation {
+internal class GeminiToChatStream(private val includeUsage: Boolean = true) : StreamTranslation {
     private var finish: String? = null
     private var id: String? = null
     private var model = "gemini"
@@ -191,7 +202,7 @@ internal class GeminiToChatStream : StreamTranslation {
 
     override fun consume(frame: SseFrame): List<SseFrame> = buildList {
         val body = parseObject(frame.data)
-        if ("error" in body) unsupported("Gemini stream error")
+        if (body.streamError() != null) unsupported("Gemini stream error")
         if (id == null) {
             id = body.text("responseId") ?: "chatcmpl-${UUID.randomUUID()}"
             model = body.text("modelVersion") ?: model
@@ -219,11 +230,11 @@ internal class GeminiToChatStream : StreamTranslation {
     override fun end(): List<SseFrame> {
         val stop = finish ?: return emptyList()
         completed = true
-        return listOf(
-            chunk(buildJsonObject {}, stop),
-            chunk(buildJsonObject {}, finalUsage = true),
-            SseFrame(data = "[DONE]"),
-        )
+        return buildList {
+            add(chunk(buildJsonObject {}, stop))
+            if (includeUsage) add(chunk(buildJsonObject {}, finalUsage = true))
+            add(SseFrame(data = "[DONE]"))
+        }
     }
 
     private fun chunk(delta: JsonObject, stop: String? = null, finalUsage: Boolean = false) = SseFrame.json(
@@ -258,13 +269,13 @@ internal class ChatToGeminiStream : StreamTranslation {
         private set
 
     override fun consume(frame: SseFrame): List<SseFrame> {
+        if (completed || frame.isPing) return emptyList()
         if (frame.data == "[DONE]") {
             if (stop == null) unsupported("Chat stream ended before completion")
-            completed = true
-            return listOf(SseFrame.json(GeminiTranslation.geminiOutput(id, model, emptyList(), stop, usage)))
+            return finish()
         }
         val body = parseObject(frame.data)
-        if ("error" in body) unsupported("Chat stream error")
+        if (body.streamError() != null) unsupported("Chat stream error")
         id = body.text("id") ?: id
         model = body.text("model") ?: model
         usage = usage.merge(Usage.from(body))
@@ -275,5 +286,12 @@ internal class ChatToGeminiStream : StreamTranslation {
         val parts = choice.obj("delta")?.let(GeminiTranslation::parts).orEmpty()
         if (parts.isEmpty()) return emptyList()
         return listOf(SseFrame.json(GeminiTranslation.geminiOutput(id, model, parts, null, null)))
+    }
+
+    override fun end(): List<SseFrame> = if (completed || stop == null) emptyList() else finish()
+
+    private fun finish(): List<SseFrame> {
+        completed = true
+        return listOf(SseFrame.json(GeminiTranslation.geminiOutput(id, model, emptyList(), stop, usage)))
     }
 }

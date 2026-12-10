@@ -1,6 +1,7 @@
 package com.accounthub.app.ui.components
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.annotation.DrawableRes
@@ -38,7 +39,10 @@ sealed interface BrandAsset {
     data class Vector(@param:DrawableRes val resId: Int, val drawableName: String) : BrandAsset
 }
 
-private val brandIconCache = LruCache<String, ImageBitmap>(128)
+private val brandIconCache = object : LruCache<String, ImageBitmap>(8 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+}
 
 internal fun brandAssetFor(presetId: String): BrandAsset = when (presetId) {
     // Email
@@ -129,9 +133,13 @@ private val BadgeShape = RoundedCornerShape(12.dp)
 
 private fun decodeAndCacheAssetBitmap(context: Context, assetPath: String): ImageBitmap? {
     brandIconCache.get(assetPath)?.let { return it }
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = 4
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
     val decoded = runCatching {
         context.assets.open(assetPath).use { stream ->
-            BitmapFactory.decodeStream(stream)?.asImageBitmap()?.apply {
+            BitmapFactory.decodeStream(stream, null, options)?.asImageBitmap()?.apply {
                 prepareToDraw()
             }
         }

@@ -1,15 +1,21 @@
 package com.accounthub.app.update
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import com.accounthub.app.BuildConfig
+import com.accounthub.app.util.awaitResponse
+import com.accounthub.app.util.isValidHeaderSecret
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -17,10 +23,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 const val GITHUB_RELEASES_API_URL =
     "https://api.github.com/repos/xialia-cheng/account-hub-android/releases/latest"
@@ -60,12 +69,18 @@ sealed interface UpdateState {
     data class Error(val message: String, val release: UpdateReleaseInfo? = null) : UpdateState
 }
 
-internal fun parseReleaseVersionCode(tagName: String): Int? {
+internal fun parseSemverTriple(tagName: String): Triple<Int, Int, Int>? {
     val match = VERSION_TAG_REGEX.matchEntire(tagName.trim()) ?: return null
     val major = match.groupValues[1].toIntOrNull() ?: return null
     val minor = match.groupValues[2].toIntOrNull() ?: return null
     val patch = match.groupValues[3].toIntOrNull() ?: return null
-    return major * 100 + minor * 10 + patch
+    return Triple(major, minor, patch)
+}
+
+internal fun parseReleaseVersionCode(tagName: String): Int? {
+    val (major, minor, patch) = parseSemverTriple(tagName) ?: return null
+    val code = major.toLong() * 100L + minor.toLong() * 10L + patch.toLong()
+    return code.takeIf { it in 0L..Int.MAX_VALUE }?.toInt()
 }
 
 internal fun isNewerRelease(
@@ -73,10 +88,17 @@ internal fun isNewerRelease(
     currentVersionCode: Int,
     currentVersionName: String,
 ): Boolean {
+    val remoteTriple = parseSemverTriple(remoteTag) ?: return false
+    val localTriple = parseSemverTriple(currentVersionName)
+    if (localTriple != null) {
+        val cmp = compareValuesBy(remoteTriple, localTriple, { it.first }, { it.second }, { it.third })
+        if (cmp != 0) return cmp > 0
+        val localDerived = parseReleaseVersionCode(currentVersionName)
+        val remoteCode = parseReleaseVersionCode(remoteTag) ?: return false
+        return localDerived != null && currentVersionCode > localDerived && remoteCode > currentVersionCode
+    }
     val remoteCode = parseReleaseVersionCode(remoteTag) ?: return false
-    val localCode = parseReleaseVersionCode(currentVersionName) ?: currentVersionCode
-    val effectiveLocal = maxOf(localCode, currentVersionCode)
-    return remoteCode > effectiveLocal
+    return remoteCode > currentVersionCode
 }
 
 internal fun parseLatestReleaseJson(rawJson: String): UpdateReleaseInfo? {
@@ -85,8 +107,8 @@ internal fun parseLatestReleaseJson(rawJson: String): UpdateReleaseInfo? {
     val versionCode = parseReleaseVersionCode(tagName) ?: return null
     val title = (root["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { tagName }
     val notes = (root["body"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-    val htmlUrl = (root["html_url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        .ifBlank { GITHUB_RELEASES_WEB_URL }
+    val rawHtmlUrl = (root["html_url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+    val htmlUrl = rawHtmlUrl.takeIf { it.startsWith("https://") } ?: GITHUB_RELEASES_WEB_URL
     val assets = root["assets"] as? JsonArray ?: return null
     val apkAsset = assets.asSequence()
         .mapNotNull { it as? JsonObject }
@@ -138,9 +160,10 @@ object AppUpdater {
             .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
         val token = githubToken?.trim().orEmpty()
         if (token.isNotEmpty()) {
+            require(isValidHeaderSecret(token)) { "GitHub Token 包含非法字符或换行，请重新粘贴" }
             builder.header("Authorization", "Bearer $token")
         }
-        httpClient.newCall(builder.build()).execute().use { response ->
+        httpClient.newCall(builder.build()).awaitResponse().use { response ->
             if (!response.isSuccessful) {
                 val hint = when {
                     response.code == 404 && token.isEmpty() ->
@@ -172,75 +195,64 @@ object AppUpdater {
             return@withContext targetFile
         }
         updatesDir.listFiles()?.forEach { existing ->
-            if (existing.name != safeName) existing.delete()
-        }
-
-        val partFile = File(updatesDir, "$safeName.part")
-        if (partFile.exists()) partFile.delete()
-
-        val token = githubToken?.trim().orEmpty()
-        val resolvedDownloadUrl = if (token.isNotEmpty() && release.assetApiUrl.startsWith("https://")) {
-            val authReq = Request.Builder()
-                .url(release.assetApiUrl)
-                .header("Accept", "application/octet-stream")
-                .header("Authorization", "Bearer $token")
-                .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
-                .build()
-            noRedirectClient.newCall(authReq).execute().use { resp ->
-                if (resp.isRedirect) {
-                    resp.header("Location")?.takeIf { it.startsWith("https://") }
-                        ?: error("GitHub 未返回有效的签名下载地址")
-                } else if (resp.isSuccessful) {
-                    release.downloadUrl
-                } else {
-                    error("获取私有安装包下载地址失败（HTTP ${resp.code}）")
-                }
+            if (existing.name != safeName && !existing.name.endsWith(".part")) {
+                existing.delete()
             }
-        } else {
-            release.downloadUrl
         }
 
-        val request = Request.Builder()
-            .url(resolvedDownloadUrl)
-            .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
-            .build()
+        val partFile = File.createTempFile("$safeName.", ".part", updatesDir)
+        val token = githubToken?.trim().orEmpty()
+        if (token.isNotEmpty()) {
+            require(isValidHeaderSecret(token)) { "GitHub Token 包含非法字符或换行，请重新粘贴" }
+        }
 
         try {
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    error("下载失败（HTTP ${response.code}）")
-                }
-                val body = response.body ?: error("安装包响应体为空")
-                val totalBytes = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
-                var downloaded = 0L
-                var lastReportMs = 0L
+            val apiHttpUrl = release.assetApiUrl.toHttpUrlOrNull()
+            val canUseAssetApi = token.isNotEmpty() &&
+                apiHttpUrl != null &&
+                apiHttpUrl.isHttps &&
+                apiHttpUrl.host.equals("api.github.com", ignoreCase = true)
 
-                body.byteStream().use { input ->
-                    partFile.outputStream().use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportMs >= 60L || (totalBytes > 0L && downloaded >= totalBytes)) {
-                                lastReportMs = now
-                                onProgress(downloaded, totalBytes)
-                            }
+            if (canUseAssetApi) {
+                val authReq = Request.Builder()
+                    .url(apiHttpUrl!!)
+                    .header("Accept", "application/octet-stream")
+                    .header("Authorization", "Bearer $token")
+                    .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
+                    .build()
+                noRedirectClient.newCall(authReq).awaitResponse().use { resp ->
+                    when {
+                        resp.isRedirect -> {
+                            val location = resp.header("Location")?.takeIf { it.startsWith("https://") }
+                                ?: error("GitHub 未返回有效的签名下载地址")
+                            streamUrlToFile(location, release, partFile, onProgress)
                         }
-                        output.flush()
+                        resp.isSuccessful -> {
+                            streamResponseToFile(resp, release, partFile, onProgress)
+                        }
+                        else -> error("获取私有安装包下载地址失败（HTTP ${resp.code}）")
                     }
                 }
-                if (targetFile.exists()) targetFile.delete()
-                if (!partFile.renameTo(targetFile)) {
+            } else {
+                streamUrlToFile(release.downloadUrl, release, partFile, onProgress)
+            }
+
+            if (release.apkSizeBytes > 0L && partFile.length() != release.apkSizeBytes) {
+                error("下载的安装包不完整（${partFile.length()} / ${release.apkSizeBytes} 字节）")
+            }
+            check(partFile.length() > 0L) { "下载的安装包为空文件" }
+            check(verifyApkPackage(context, partFile)) { "安装包校验失败（包名不匹配或文件已损坏）" }
+
+            if (!partFile.renameTo(targetFile)) {
+                try {
                     partFile.copyTo(targetFile, overwrite = true)
                     partFile.delete()
+                } catch (copyErr: Exception) {
+                    targetFile.delete()
+                    throw copyErr
                 }
-                onProgress(downloaded, if (totalBytes > 0L) totalBytes else downloaded)
-                targetFile
             }
+            targetFile
         } catch (cancelled: CancellationException) {
             partFile.delete()
             throw cancelled
@@ -250,6 +262,81 @@ object AppUpdater {
         }
     }
 
+    private suspend fun streamUrlToFile(
+        url: String,
+        release: UpdateReleaseInfo,
+        partFile: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ) {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
+            .build()
+        val call = httpClient.newCall(request)
+        val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) call.cancel()
+        }
+        try {
+            call.awaitResponse().use { response ->
+                if (!response.isSuccessful) {
+                    error("下载失败（HTTP ${response.code}）")
+                }
+                streamResponseToFile(response, release, partFile, onProgress)
+            }
+        } finally {
+            cancelHandle.dispose()
+        }
+    }
+
+    private suspend fun streamResponseToFile(
+        response: Response,
+        release: UpdateReleaseInfo,
+        partFile: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ) {
+        val body = response.body ?: error("安装包响应体为空")
+        val contentLen = body.contentLength().takeIf { it > 0L }
+        val totalBytes = contentLen ?: release.apkSizeBytes
+        var downloaded = 0L
+        var lastReportMs = 0L
+
+        body.byteStream().use { input ->
+            partFile.outputStream().use { output ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                    downloaded += read
+                    val now = System.currentTimeMillis()
+                    if (now - lastReportMs >= 60L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                        lastReportMs = now
+                        onProgress(downloaded, totalBytes)
+                    }
+                }
+                output.flush()
+            }
+        }
+        if (contentLen != null && downloaded != contentLen) {
+            error("安装包下载不完整（$downloaded / $contentLen 字节）")
+        }
+        onProgress(downloaded, if (totalBytes > 0L) totalBytes else downloaded)
+    }
+
+    private fun verifyApkPackage(context: Context, apkFile: File): Boolean = runCatching {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(0),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        }
+        info?.packageName == context.packageName
+    }.getOrDefault(false)
+
     fun canRequestPackageInstalls(context: Context): Boolean =
         context.packageManager.canRequestPackageInstalls()
 
@@ -257,7 +344,9 @@ object AppUpdater {
         Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
             Uri.parse("package:${context.packageName}"),
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ).apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
 
     fun buildInstallApkIntent(context: Context, apkFile: File): Intent {
         val uri = FileProvider.getUriForFile(
@@ -267,7 +356,8 @@ object AppUpdater {
         )
         return Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 }
