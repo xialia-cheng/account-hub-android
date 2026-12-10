@@ -11,6 +11,9 @@ import com.accounthub.app.data.repository.RoomAccountRepository
 import com.accounthub.app.domain.adapter.AuthAdapter
 import com.accounthub.app.domain.adapter.MailAdapter
 import com.accounthub.app.domain.adapter.QuotaProbeAdapter
+import com.accounthub.app.domain.channel.ChannelAuth
+import com.accounthub.app.domain.channel.ChannelSignInFlow
+import com.accounthub.app.domain.channel.ChannelUpstream
 import com.accounthub.app.domain.estimator.ModelsDevCatalog
 import com.accounthub.app.domain.estimator.QuotaService
 import com.accounthub.app.gateway.AccountScheduler
@@ -63,6 +66,14 @@ internal class AccountHubApplication : Application() {
             }
         }
     }
+
+    /** 订阅通道（CLIProxyAPI 反代）的 OAuth 与登录编排。 */
+    private val channelHttp by lazy {
+        httpClient.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
+    }
+    val channelAuth by lazy { ChannelAuth(channelHttp) }
+    val channelSignIn by lazy { ChannelSignInFlow(channelAuth) }
+    val channelUpstream by lazy { ChannelUpstream(channelAuth) }
 
     private fun readAsset(filename: String) = assets.open(filename).bufferedReader().use { it.readText() }
 }

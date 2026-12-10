@@ -63,7 +63,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           SHORT_SHA="${GITHUB_SHA::7}"
           BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          NOTES="Android 原生 M3/M3e 固定签名 Release 安装包（R8 瘦身、内置全部 74 项平台官方图标与内置导入教程）。\n\n- 版本号：\`${VERSION_TAG}\`（\`versionCode=${VERSION_CODE}\`，满十进一自动迭代）\n- 构建提交：\`${SHORT_SHA}\`\n- 构建时间：\`${BUILD_TIME}\`"
+          NOTES="Android 原生 M3/M3e 固定签名 Release 安装包（R8 瘦身、内置全部 75 项平台官方图标与内置导入教程）。\n\n- 版本号：\`${VERSION_TAG}\`（\`versionCode=${VERSION_CODE}\`，满十进一自动迭代）\n- 构建提交：\`${SHORT_SHA}\`\n- 构建时间：\`${BUILD_TIME}\`"
           if gh release view "$VERSION_TAG" >/dev/null 2>&1; then
             gh release upload "$VERSION_TAG" "$APK_NAME" --clobber
             gh release edit "$VERSION_TAG" --title "账号中枢 ${VERSION_TAG} (${SHORT_SHA})" --notes "$(printf '%b' "$NOTES")" --latest

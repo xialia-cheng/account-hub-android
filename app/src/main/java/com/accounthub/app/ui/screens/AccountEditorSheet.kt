@@ -39,6 +39,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.data.preset.ProviderPreset
+import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.BillingProbe
@@ -90,6 +92,20 @@ fun AccountEditorSheet(
     onSaveAndVerify: suspend (Account, Credentials?) -> Result<Unit>,
     onAutoProbe: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    /**
+     * 订阅通道（CLIProxyAPI 反代）登录状态。
+     *
+     * 按账号 id 传整张表而不是单个值：新建账号时“开始登录”会先落一个草稿账号，
+     * 草稿 id 只有本组件知道，父层还在 editingAccount == null，传单值会丢状态。
+     */
+    channelSignIn: Map<String, com.accounthub.app.domain.channel.ChannelSignIn> = emptyMap(),
+    channelSignedInIds: Set<String> = emptySet(),
+    channelRegions: Map<String, String> = emptyMap(),
+    onChannelStart: (String) -> Unit = {},
+    onChannelCode: (String, String) -> Unit = { _, _ -> },
+    onChannelToken: (String, String) -> Unit = { _, _ -> },
+    onChannelRegion: (String, String?) -> Unit = { _, _ -> },
+    onChannelCancel: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -174,7 +190,12 @@ fun AccountEditorSheet(
     var customUsername by remember(editingAccount?.id) { mutableStateOf("") }
     var validationError by remember(editingAccount?.id) { mutableStateOf<String?>(null) }
 
+    // 订阅通道：未保存的草稿账号。登录必须先有账号 id，所以在点「开始登录」时先落一个草稿，
+    // 用户最后按保存时复用同一个 id，不会重复建号。
+    var draftAccount by remember(editingAccount?.id) { mutableStateOf<Account?>(null) }
+
     fun resetFormForPresetSelection() {
+        draftAccount = null
         selectedPreset = null
         selectedAuthType = null
         showGuide = false
@@ -206,6 +227,7 @@ fun AccountEditorSheet(
         customUsername = ""
         validationError = null
     }
+    val activeAccountId = editingAccount?.id ?: draftAccount?.id
 
     val isPresetPicker = !isEditing && selectedPreset == null
 
@@ -235,11 +257,46 @@ fun AccountEditorSheet(
             )
 
             if (isPresetPicker) {
+                // 订阅通道优先：这 7 个是反代的主力，不必在 75 个预设里翻。
+                val channelPresets = remember(presets) {
+                    Channel.entries.mapNotNull { ch -> presets.firstOrNull { it.id == ch.presetId } }
+                }
+                if (channelPresets.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "订阅通道（官方客户端登录）",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            channelPresets.forEach { preset ->
+                                val ch = Channel.of(preset.id) ?: return@forEach
+                                InputChip(
+                                    selected = false,
+                                    onClick = {
+                                        selectedPreset = preset
+                                        selectedAuthType = preset.authType
+                                        baseUrl = preset.baseUrl
+                                        billingProbe = preset.probe
+                                        enabledRoutes = ch.nativeRoutes
+                                        upstreamRoutes = ch.nativeRoutes
+                                        planTier = preset.tiers.firstOrNull().orEmpty()
+                                    },
+                                    label = { Text(ch.displayName, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                }
                 OutlinedTextField(
                     value = presetQuery,
                     onValueChange = { presetQuery = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("搜索 74 个平台预设", maxLines = 1) },
+                    placeholder = { Text("搜索 ${presets.size} 个平台预设", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp),
@@ -336,7 +393,13 @@ fun AccountEditorSheet(
                 val activeCategory = editingAccount?.category ?: activePreset?.category ?: Category.API
                 val activeAuthType = selectedAuthType ?: editingAccount?.authType ?: activePreset?.authType ?: AuthType.API_KEY
                 val isApiAccount = activeAuthType in setOf(AuthType.API_KEY, AuthType.AUTO_DETECT, AuthType.CUSTOM_API)
-                val needsCustomBaseUrl = isApiAccount && (activePreset?.baseUrl.isNullOrBlank() || (isEditing && editingAccount?.baseUrl.isNullOrBlank()))
+                // 订阅通道账号：凭据来自官方客户端 OAuth，不需要 API Key / 2FA 那套字段。
+                val channel = (selectedPreset ?: editingAccount?.let { acc -> presets.firstOrNull { it.id == acc.presetId } })
+                    ?.id
+                    ?.let { Channel.of(it) }
+                val needsCustomBaseUrl = isApiAccount &&
+                    channel == null &&
+                    (activePreset?.baseUrl.isNullOrBlank() || (isEditing && editingAccount?.baseUrl.isNullOrBlank()))
 
                 if (!isEditing && activePreset != null) {
                     Row(
@@ -421,6 +484,55 @@ fun AccountEditorSheet(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                }
+
+                // 3.5 订阅通道登录（CLIProxyAPI 反代）
+                if (channel != null) {
+                    ChannelSignInSection(
+                        channel = channel,
+                        step = activeAccountId?.let { channelSignIn[it] },
+                        region = activeAccountId?.let { channelRegions[it] },
+                        signedIn = activeAccountId in channelSignedInIds,
+                        onStart = {
+                            // 登录要先有库里的账号（要写 token），所以没保存过就先把草稿落库；
+                            // 之后按保存时复用同一个 id，不会建出两个账号。
+                            val existingId = activeAccountId
+                            if (existingId != null) {
+                                onChannelStart(existingId)
+                            } else {
+                                val preset = activePreset
+                                if (preset == null) {
+                                    validationError = "先选择一个平台"
+                                } else {
+                                    val draft = draftAccount ?: onNewAccount(
+                                        preset,
+                                        title.trim().ifBlank { channel.displayName },
+                                    ).copy(billingProbeType = BillingProbe.LOCAL)
+                                        .also { draftAccount = it }
+                                    saving = true
+                                    scope.launch {
+                                        onSaveAndVerify(draft, null).fold(
+                                            onSuccess = {
+                                                saving = false
+                                                validationError = null
+                                                onChannelStart(draft.id)
+                                            },
+                                            onFailure = { err ->
+                                                saving = false
+                                                validationError = err.message ?: "无法创建账号"
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        onSubmitCode = { raw -> activeAccountId?.let { onChannelCode(it, raw) } },
+                        onSubmitToken = { raw -> activeAccountId?.let { onChannelToken(it, raw) } },
+                        onSetRegion = { region -> activeAccountId?.let { onChannelRegion(it, region) } },
+                        onOpenUrl = onOpenUrl,
+                        onCancel = { activeAccountId?.let(onChannelCancel) },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 }
 
                 // 3. Minimal Credentials Section
@@ -534,140 +646,142 @@ fun AccountEditorSheet(
                     }
                 }
 
-                when (activeAuthType) {
-                    AuthType.IMAP_APP_PASSWORD -> {
-                        var showPassword by remember { mutableStateOf(false) }
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = {
-                                Text(
-                                    text = if (isEditing) "新应用密码 / 授权码（留空保留原密码）" else "应用专用密码 / 授权码",
-                                    maxLines = 1,
-                                )
-                            },
-                            supportingText = {
-                                val cleanedLen = sanitizeAppPassword(password).length
-                                val hint = if (password.any(Char::isWhitespace) && cleanedLen > 0) {
-                                    "保存时将自动去除空格（清理后 $cleanedLen 位）"
-                                } else {
-                                    "粘贴 16 位应用密码 / 授权码时将自动去除空格"
-                                }
-                                Text(hint)
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { showPassword = !showPassword }) {
-                                    Icon(
-                                        imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = if (showPassword) "隐藏授权码" else "显示授权码",
-                                    )
-                                }
-                            },
-                            singleLine = true,
-                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    AuthType.OAUTH2 -> {
-                        OutlinedTextField(
-                            value = oauthClientId,
-                            onValueChange = { oauthClientId = it },
-                            label = {
-                                Text(
-                                    text = if (isEditing) "新 OAuth Client ID（留空保留）" else "OAuth Client ID",
-                                    maxLines = 1,
-                                )
-                            },
-                            supportingText = { Text("回调 URI：com.accounthub.app:/oauth2redirect") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    AuthType.WEB_TOTP -> {
-                        var showTotpSecret by remember { mutableStateOf(false) }
-                        val cleanedTotp = remember(totpSecret) { extractTotpSecret(totpSecret) }
-                        OutlinedTextField(
-                            value = totpSecret,
-                            onValueChange = { totpSecret = it },
-                            label = { Text("2FA TOTP 密钥（可选，Base32）", maxLines = 1) },
-                            supportingText = {
-                                val msg = when {
-                                    totpSecret.trim().startsWith("otpauth://", ignoreCase = true) && cleanedTotp.isNotEmpty() ->
-                                        "已从 otpauth:// 链接自动提取 Base32 密钥（${cleanedTotp.length} 位）"
-                                    (totpSecret.contains('-') || totpSecret.any(Char::isWhitespace)) && cleanedTotp.isNotEmpty() ->
-                                        "保存时将自动清理横杠与空格（${cleanedTotp.length} 位 Base32）"
-                                    else -> "支持直接粘贴 Base32 密钥或 otpauth:// 二维码链接"
-                                }
-                                Text(msg)
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { showTotpSecret = !showTotpSecret }) {
-                                    Icon(
-                                        imageVector = if (showTotpSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = if (showTotpSecret) "隐藏密钥" else "显示密钥",
-                                    )
-                                }
-                            },
-                            singleLine = true,
-                            visualTransformation = if (showTotpSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    AuthType.API_KEY, AuthType.AUTO_DETECT, AuthType.CUSTOM_API -> {
-                        if (needsCustomBaseUrl) {
+                // 订阅通道凭据由上面的登录区产生，不再重复问 API Key / 2FA。
+                if (channel == null) {
+                    when (activeAuthType) {
+                        AuthType.IMAP_APP_PASSWORD -> {
+                            var showPassword by remember { mutableStateOf(false) }
                             OutlinedTextField(
-                                value = baseUrl,
-                                onValueChange = { baseUrl = it },
-                                label = { Text("API Base URL (HTTPS) *", maxLines = 1) },
-                                placeholder = { Text("https://api.example.com/v1", maxLines = 1) },
+                                value = password,
+                                onValueChange = { password = it },
+                                label = {
+                                    Text(
+                                        text = if (isEditing) "新应用密码 / 授权码（留空保留原密码）" else "应用专用密码 / 授权码",
+                                        maxLines = 1,
+                                    )
+                                },
+                                supportingText = {
+                                    val cleanedLen = sanitizeAppPassword(password).length
+                                    val hint = if (password.any(Char::isWhitespace) && cleanedLen > 0) {
+                                        "保存时将自动去除空格（清理后 $cleanedLen 位）"
+                                    } else {
+                                        "粘贴 16 位应用密码 / 授权码时将自动去除空格"
+                                    }
+                                    Text(hint)
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                        Icon(
+                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showPassword) "隐藏授权码" else "显示授权码",
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        AuthType.OAUTH2 -> {
+                            OutlinedTextField(
+                                value = oauthClientId,
+                                onValueChange = { oauthClientId = it },
+                                label = {
+                                    Text(
+                                        text = if (isEditing) "新 OAuth Client ID（留空保留）" else "OAuth Client ID",
+                                        maxLines = 1,
+                                    )
+                                },
+                                supportingText = { Text("回调 URI：com.accounthub.app:/oauth2redirect") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        var showApiKey by remember { mutableStateOf(false) }
-                        val keyHint = remember(apiKey) { detectApiKeyHint(apiKey) }
-                        OutlinedTextField(
-                            value = apiKey,
-                            onValueChange = { apiKey = it },
-                            label = {
-                                Text(
-                                    text = if (isEditing) "新 API Key（留空保留原 Key）" else "API Key",
-                                    maxLines = 1,
-                                )
-                            },
-                            supportingText = keyHint?.let { hint -> { Text("已识别密钥特征：$hint") } },
-                            trailingIcon = {
-                                IconButton(onClick = { showApiKey = !showApiKey }) {
-                                    Icon(
-                                        imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = if (showApiKey) "隐藏 API Key" else "显示 API Key",
-                                    )
-                                }
-                            },
-                            singleLine = true,
-                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (!isEditing && baseUrl.isNotBlank() && apiKey.isNotBlank()) {
-                            Row(
+                        AuthType.WEB_TOTP -> {
+                            var showTotpSecret by remember { mutableStateOf(false) }
+                            val cleanedTotp = remember(totpSecret) { extractTotpSecret(totpSecret) }
+                            OutlinedTextField(
+                                value = totpSecret,
+                                onValueChange = { totpSecret = it },
+                                label = { Text("2FA TOTP 密钥（可选，Base32）", maxLines = 1) },
+                                supportingText = {
+                                    val msg = when {
+                                        totpSecret.trim().startsWith("otpauth://", ignoreCase = true) && cleanedTotp.isNotEmpty() ->
+                                            "已从 otpauth:// 链接自动提取 Base32 密钥（${cleanedTotp.length} 位）"
+                                        (totpSecret.contains('-') || totpSecret.any(Char::isWhitespace)) && cleanedTotp.isNotEmpty() ->
+                                            "保存时将自动清理横杠与空格（${cleanedTotp.length} 位 Base32）"
+                                        else -> "支持直接粘贴 Base32 密钥或 otpauth:// 二维码链接"
+                                    }
+                                    Text(msg)
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showTotpSecret = !showTotpSecret }) {
+                                        Icon(
+                                            imageVector = if (showTotpSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showTotpSecret) "隐藏密钥" else "显示密钥",
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showTotpSecret) VisualTransformation.None else PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("保存后自动探测余额与协议", style = MaterialTheme.typography.titleSmall)
+                            )
+                        }
+                        AuthType.API_KEY, AuthType.AUTO_DETECT, AuthType.CUSTOM_API -> {
+                            if (needsCustomBaseUrl) {
+                                OutlinedTextField(
+                                    value = baseUrl,
+                                    onValueChange = { baseUrl = it },
+                                    label = { Text("API Base URL (HTTPS) *", maxLines = 1) },
+                                    placeholder = { Text("https://api.example.com/v1", maxLines = 1) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            var showApiKey by remember { mutableStateOf(false) }
+                            val keyHint = remember(apiKey) { detectApiKeyHint(apiKey) }
+                            OutlinedTextField(
+                                value = apiKey,
+                                onValueChange = { apiKey = it },
+                                label = {
                                     Text(
-                                        text = "自动识别可用模型、查额接口与上游协议",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = if (isEditing) "新 API Key（留空保留原 Key）" else "API Key",
+                                        maxLines = 1,
                                     )
+                                },
+                                supportingText = keyHint?.let { hint -> { Text("已识别密钥特征：$hint") } },
+                                trailingIcon = {
+                                    IconButton(onClick = { showApiKey = !showApiKey }) {
+                                        Icon(
+                                            imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showApiKey) "隐藏 API Key" else "显示 API Key",
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (!isEditing && baseUrl.isNotBlank() && apiKey.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("保存后自动探测余额与协议", style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = "自动识别可用模型、查额接口与上游协议",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(checked = autoProbeOnSave, onCheckedChange = { autoProbeOnSave = it })
                                 }
-                                Switch(checked = autoProbeOnSave, onCheckedChange = { autoProbeOnSave = it })
                             }
                         }
                     }
                 }
-
                 // 4. Collapsible Advanced Options (Group, Note, API/Relay/Custom Probe)
                 Row(
                     modifier = Modifier
@@ -962,7 +1076,9 @@ fun AccountEditorSheet(
                         enabled = !saving,
                         onClick = {
                             val trimmedTitle = title.trim()
-                            if (trimmedTitle.isEmpty()) {
+                            // 通道账号名字可以留空：默认用通道名，省掉一个必填项。
+                            val resolvedTitle = trimmedTitle.ifBlank { channel?.displayName.orEmpty() }
+                            if (resolvedTitle.isEmpty()) {
                                 validationError = if (activeCategory == Category.EMAIL) "请填写邮箱地址" else "请填写账号名称或邮箱"
                                 return@Button
                             }
@@ -1060,12 +1176,13 @@ fun AccountEditorSheet(
                                 }
                                 .toMap()
 
-                            val baseAccount = editingAccount ?: onNewAccount(
+                            // 登录时已经造过草稿就复用它，避免同一通道建出两个账号。
+                            val baseAccount = editingAccount ?: draftAccount ?: onNewAccount(
                                 requireNotNull(activePreset),
-                                trimmedTitle,
+                                resolvedTitle,
                             )
                             val updatedAccount = baseAccount.copy(
-                                title = trimmedTitle,
+                                title = resolvedTitle,
                                 authType = activeAuthType,
                                 planTier = planTier.trim(),
                                 customGroup = customGroup.trim(),
@@ -1088,10 +1205,10 @@ fun AccountEditorSheet(
                                 customUsername.isNotBlank() -> customUsername.trim()
                                 activeCategory == Category.EMAIL && (
                                     !isEditing ||
-                                        (trimmedTitle != editingAccount?.title && '@' in trimmedTitle) ||
+                                        (trimmedTitle.isNotEmpty() && trimmedTitle != editingAccount?.title && '@' in trimmedTitle) ||
                                         password.isNotBlank() ||
                                         oauthClientId.isNotBlank()
-                                    ) -> trimmedTitle
+                                    ) -> resolvedTitle
                                 else -> null
                             }
                             val trimmedOAuthClientId = oauthClientId.trim().ifBlank { null }

@@ -113,6 +113,16 @@ data class Credentials(
     // AppAuth AuthState includes access/refresh tokens and their expiry.
     val oauthState: String? = null,
     val totpSecret: String? = null,
+    // 订阅通道（CLIProxyAPI 反代）专用字段。与上面几个公开 API 字段分开存放，
+    // 避免「订阅 token」和「API Key」被 mergeCredentials 互相覆盖。
+    /** 官方客户端 OAuth 换来的 access token。 */
+    val channelAccessToken: String? = null,
+    /** 用于自动续期；GitHub 通道下它是长期有效的 GitHub token。 */
+    val channelRefreshToken: String? = null,
+    /** access token 到期时间（毫秒），null 表示不过期或未知。 */
+    val channelExpiresAt: Long? = null,
+    /** 通道地域：null/cn 为默认区，intl 为国际区。 */
+    val channelRegion: String? = null,
 ) {
     override fun toString(): String = "Credentials([redacted])"
 }
