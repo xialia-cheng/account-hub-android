@@ -90,6 +90,8 @@ import com.accounthub.app.ui.components.guideForPreset
 import com.accounthub.app.ui.components.horizontalFadingEdge
 import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.components.sanitizeAppPassword
+import com.accounthub.app.ui.theme.LocalHubDensity
+import com.accounthub.app.ui.theme.useStackedRows
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -309,6 +311,9 @@ fun AccountEditorSheet(
     }
 
     val isPresetPicker = !isEditing && selectedPreset == null
+    val density = LocalHubDensity.current
+    val stacked = useStackedRows()
+    val formScroll = rememberScrollState()
 
     ModalBottomSheet(
         onDismissRequest = ::dismissAndCleanup,
@@ -320,11 +325,14 @@ fun AccountEditorSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .then(if (isPresetPicker) Modifier else Modifier.verticalScroll(rememberScrollState()))
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = density.pagePadding, vertical = density.rowSpacing),
+            verticalArrangement = Arrangement.spacedBy(density.sectionSpacing),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = when {
                         isEditing -> "编辑账号"
@@ -332,11 +340,11 @@ fun AccountEditorSheet(
                         else -> "添加 ${selectedPreset?.name}"
                     },
                     style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onOpenTutorial) { Text("教程与排错") }
+                TextButton(onClick = onOpenTutorial, modifier = Modifier.heightIn(min = 48.dp)) { Text("教程与排错") }
             }
 
             if (isPresetPicker) {
@@ -446,713 +454,720 @@ fun AccountEditorSheet(
                     channel == null &&
                     (activePreset?.baseUrl.isNullOrBlank() || (isEditing && editingAccount?.baseUrl.isNullOrBlank()))
 
-                if (!isEditing && activePreset != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ProviderIconBadge(presetId = activePreset.id, category = activePreset.category, size = 36.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activePreset.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = activeAuthType.displayLabel(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        TextButton(
-                            onClick = ::resetFormForPresetSelection,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text("重选", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-
-                // 1. Primary Identity Field (for Email, doubles as IMAP username automatically!)
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    trailingIcon = { CopyAccountValue("账号名称 / 邮箱", title, onCopyText) },
-                    label = {
-                        Text(
-                            text = when (activeCategory) {
-                                Category.EMAIL -> "邮箱地址 *"
-                                else -> "账号名称 / 邮箱 *"
-                            },
-                            maxLines = 1,
-                        )
-                    },
-                    placeholder = {
-                        Text(
-                            text = when (activeCategory) {
-                                Category.EMAIL -> "例如 name@gmail.com（自动作为登录名）"
-                                Category.API -> "例如 DeepSeek 主力 Key"
-                                else -> "例如 work@gmail.com"
-                            },
-                            maxLines = 1,
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // 2. Plan Tier (only for presets with tiers or non-email web memberships)
-                val tierOptions = activePreset?.tiers.orEmpty()
-                if (activeCategory != Category.EMAIL && (tierOptions.isNotEmpty() || planTier.isNotBlank())) {
-                    if (tierOptions.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            tierOptions.forEach { tier ->
-                                FilterChip(
-                                    selected = planTier == tier,
-                                    onClick = { planTier = if (planTier == tier) "" else tier },
-                                    label = { Text(tier, maxLines = 1, softWrap = false) },
-                                )
-                            }
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = planTier,
-                            onValueChange = { planTier = it },
-                            label = { Text("订阅等级（可选）", maxLines = 1) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                // 3.5 订阅通道登录（CLIProxyAPI 反代）
-                if (channel != null) {
-                    val effectiveChannelRegion = if (activeAccountId != null) channelRegions[activeAccountId] else pendingChannelRegion
-                    ChannelSignInSection(
-                        channel = channel,
-                        step = activeAccountId?.let { channelSignIn[it] },
-                        region = effectiveChannelRegion,
-                        signedIn = activeAccountId in channelSignedInIds,
-                        onVerify = { activeAccountId?.let(onChannelVerify) },
-                        onStart = {
-                            // 登录要先有库里的账号（要写 token），所以没保存过就先把草稿落库；
-                            // 之后按保存时复用同一个 id，不会建出两个账号。
-                            val existingId = activeAccountId
-                            if (existingId != null) {
-                                onChannelStart(existingId)
-                            } else {
-                                val preset = activePreset
-                                if (preset == null) {
-                                    validationError = "先选择一个平台"
-                                } else {
-                                    val draft = draftAccount ?: onNewAccount(
-                                        preset,
-                                        title.trim().ifBlank { channel.displayName },
-                                    ).copy(billingProbeType = BillingProbe.LOCAL)
-                                        .also { draftAccount = it }
-                                    val initialCreds = pendingChannelRegion?.let { Credentials(channelRegion = it) }
-                                    saving = true
-                                    scope.launch {
-                                        onSaveAndVerify(draft, initialCreds).fold(
-                                            onSuccess = {
-                                                saving = false
-                                                validationError = null
-                                                onChannelStart(draft.id)
-                                            },
-                                            onFailure = { err ->
-                                                saving = false
-                                                validationError = err.message ?: "无法创建账号"
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        onSubmitCode = { raw -> activeAccountId?.let { onChannelCode(it, raw) } },
-                        onSubmitToken = { raw -> activeAccountId?.let { onChannelToken(it, raw) } },
-                        onSetRegion = { region ->
-                            pendingChannelRegion = region
-                            activeAccountId?.let { onChannelRegion(it, region) }
-                        },
-                        onOpenUrl = onOpenUrl,
-                        onCancel = { activeAccountId?.let(onChannelCancel) },
-                        onCopyText = onCopyText,
-                    )
-                    val channelAccountId = activeAccountId
-                    if (channelAccountId != null && channelAccountId in channelSignedInIds) {
-                        val result = modelResults[channelAccountId]
-                        val refresh: (() -> Unit)? = if (channel.upstream.modelsPath != null) {
-                            { onAutoProbe(channelAccountId) }
-                        } else {
-                            null
-                        }
-                        AccountModelPicker(
-                            result = result,
-                            error = modelErrors[channelAccountId],
-                            selected = selectedRelayModel,
-                            onRefresh = refresh,
-                            onCopyText = onCopyText,
-                            onSelect = { model -> selectRelayModel(model, channel.nativeRoutes) },
-                        )
-                    }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                }
-
-                // 3. Minimal Credentials Section
-                val supportsOAuthSwitch = activeCategory == Category.EMAIL &&
-                    (activePreset?.id in setOf("gmail", "outlook") || activeAuthType == AuthType.OAUTH2)
-                if (supportsOAuthSwitch) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = activeAuthType == AuthType.IMAP_APP_PASSWORD,
-                            onClick = { selectedAuthType = AuthType.IMAP_APP_PASSWORD },
-                            label = { Text("应用密码 / 授权码", maxLines = 1, softWrap = false) },
-                        )
-                        FilterChip(
-                            selected = activeAuthType == AuthType.OAUTH2,
-                            onClick = { selectedAuthType = AuthType.OAUTH2 },
-                            label = { Text("OAuth 2.0", maxLines = 1, softWrap = false) },
-                        )
-                    }
-                }
-
-                val guide = remember(activePreset, activeAuthType, billingProbe) {
-                    guideForPreset(activePreset, activeAuthType, billingProbe)
-                }
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hubContainer(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            borderAlpha = 0.25f,
-                        ),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(formScroll),
+                    verticalArrangement = Arrangement.spacedBy(density.sectionSpacing),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { showGuide = !showGuide }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "如何获取凭据？${guide.title}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = if (showGuide) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = showGuide,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                    if (!isEditing && activePreset != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = guide.summary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            guide.steps.forEachIndexed { idx, step ->
+                            ProviderIconBadge(presetId = activePreset.id, category = activePreset.category, size = 36.dp)
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${idx + 1}. $step",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    text = activePreset.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            }
-                            guide.tips?.let { tip ->
                                 Text(
-                                    text = "提示：$tip",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = activeAuthType.displayLabel(),
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             TextButton(
-                                onClick = { onCopyText("导入说明", guide.asText()) },
-                            ) { Text("复制导入说明") }
-                            val actionUrl = guide.actionUrl
-                            val actionLabel = guide.actionLabel
-                            if (!actionUrl.isNullOrBlank() && !actionLabel.isNullOrBlank()) {
-                                FilledTonalButton(
-                                    onClick = { onOpenUrl(actionUrl) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp)
-                                        .heightIn(min = 44.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.OpenInBrowser,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
+                                onClick = ::resetFormForPresetSelection,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("重选", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+
+                    // 1. Primary Identity Field (for Email, doubles as IMAP username automatically!)
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        trailingIcon = { CopyAccountValue("账号名称 / 邮箱", title, onCopyText) },
+                        label = {
+                            Text(
+                                text = when (activeCategory) {
+                                    Category.EMAIL -> "邮箱地址 *"
+                                    else -> "账号名称 / 邮箱 *"
+                                },
+                                maxLines = 1,
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                text = when (activeCategory) {
+                                    Category.EMAIL -> "例如 name@gmail.com（自动作为登录名）"
+                                    Category.API -> "例如 DeepSeek 主力 Key"
+                                    else -> "例如 work@gmail.com"
+                                },
+                                maxLines = 1,
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    // 2. Plan Tier (only for presets with tiers or non-email web memberships)
+                    val tierOptions = activePreset?.tiers.orEmpty()
+                    if (activeCategory != Category.EMAIL && (tierOptions.isNotEmpty() || planTier.isNotBlank())) {
+                        if (tierOptions.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                tierOptions.forEach { tier ->
+                                    FilterChip(
+                                        selected = planTier == tier,
+                                        onClick = { planTier = if (planTier == tier) "" else tier },
+                                        label = { Text(tier, maxLines = 1, softWrap = false) },
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(actionLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = planTier,
+                                onValueChange = { planTier = it },
+                                label = { Text("订阅等级（可选）", maxLines = 1) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
+                    // 3.5 订阅通道登录（CLIProxyAPI 反代）
+                    if (channel != null) {
+                        val effectiveChannelRegion = if (activeAccountId != null) channelRegions[activeAccountId] else pendingChannelRegion
+                        ChannelSignInSection(
+                            channel = channel,
+                            step = activeAccountId?.let { channelSignIn[it] },
+                            region = effectiveChannelRegion,
+                            signedIn = activeAccountId in channelSignedInIds,
+                            onVerify = { activeAccountId?.let(onChannelVerify) },
+                            onStart = {
+                                // 登录要先有库里的账号（要写 token），所以没保存过就先把草稿落库；
+                                // 之后按保存时复用同一个 id，不会建出两个账号。
+                                val existingId = activeAccountId
+                                if (existingId != null) {
+                                    onChannelStart(existingId)
+                                } else {
+                                    val preset = activePreset
+                                    if (preset == null) {
+                                        validationError = "先选择一个平台"
+                                    } else {
+                                        val draft = draftAccount ?: onNewAccount(
+                                            preset,
+                                            title.trim().ifBlank { channel.displayName },
+                                        ).copy(billingProbeType = BillingProbe.LOCAL)
+                                            .also { draftAccount = it }
+                                        val initialCreds = pendingChannelRegion?.let { Credentials(channelRegion = it) }
+                                        saving = true
+                                        scope.launch {
+                                            onSaveAndVerify(draft, initialCreds).fold(
+                                                onSuccess = {
+                                                    saving = false
+                                                    validationError = null
+                                                    onChannelStart(draft.id)
+                                                },
+                                                onFailure = { err ->
+                                                    saving = false
+                                                    validationError = err.message ?: "无法创建账号"
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onSubmitCode = { raw -> activeAccountId?.let { onChannelCode(it, raw) } },
+                            onSubmitToken = { raw -> activeAccountId?.let { onChannelToken(it, raw) } },
+                            onSetRegion = { region ->
+                                pendingChannelRegion = region
+                                activeAccountId?.let { onChannelRegion(it, region) }
+                            },
+                            onOpenUrl = onOpenUrl,
+                            onCancel = { activeAccountId?.let(onChannelCancel) },
+                            onCopyText = onCopyText,
+                        )
+                        val channelAccountId = activeAccountId
+                        if (channelAccountId != null && channelAccountId in channelSignedInIds) {
+                            val result = modelResults[channelAccountId]
+                            val refresh: (() -> Unit)? = if (channel.upstream.modelsPath != null) {
+                                { onAutoProbe(channelAccountId) }
+                            } else {
+                                null
+                            }
+                            AccountModelPicker(
+                                result = result,
+                                error = modelErrors[channelAccountId],
+                                selected = selectedRelayModel,
+                                onRefresh = refresh,
+                                onCopyText = onCopyText,
+                                onSelect = { model -> selectRelayModel(model, channel.nativeRoutes) },
+                            )
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    }
+
+                    // 3. Minimal Credentials Section
+                    val supportsOAuthSwitch = activeCategory == Category.EMAIL &&
+                        (activePreset?.id in setOf("gmail", "outlook") || activeAuthType == AuthType.OAUTH2)
+                    if (supportsOAuthSwitch) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = activeAuthType == AuthType.IMAP_APP_PASSWORD,
+                                onClick = { selectedAuthType = AuthType.IMAP_APP_PASSWORD },
+                                label = { Text("应用密码 / 授权码", maxLines = 1, softWrap = false) },
+                            )
+                            FilterChip(
+                                selected = activeAuthType == AuthType.OAUTH2,
+                                onClick = { selectedAuthType = AuthType.OAUTH2 },
+                                label = { Text("OAuth 2.0", maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+
+                    val guide = remember(activePreset, activeAuthType, billingProbe) {
+                        guideForPreset(activePreset, activeAuthType, billingProbe)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hubContainer(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                borderAlpha = 0.25f,
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { showGuide = !showGuide }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "如何获取凭据？${guide.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = if (showGuide) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = showGuide,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = guide.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                guide.steps.forEachIndexed { idx, step ->
+                                    Text(
+                                        text = "${idx + 1}. $step",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                guide.tips?.let { tip ->
+                                    Text(
+                                        text = "提示：$tip",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onCopyText("导入说明", guide.asText()) },
+                                ) { Text("复制导入说明") }
+                                val actionUrl = guide.actionUrl
+                                val actionLabel = guide.actionLabel
+                                if (!actionUrl.isNullOrBlank() && !actionLabel.isNullOrBlank()) {
+                                    FilledTonalButton(
+                                        onClick = { onOpenUrl(actionUrl) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp)
+                                            .heightIn(min = 44.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OpenInBrowser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(actionLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // 订阅通道凭据由上面的登录区产生，不再重复问 API Key / 2FA。
-                if (channel == null) {
-                    when (activeAuthType) {
-                        AuthType.IMAP_APP_PASSWORD -> {
-                            var showPassword by remember { mutableStateOf(false) }
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = { password = it },
-                                label = {
-                                    Text(
-                                        text = if (isEditing) "新应用密码 / 授权码（留空保留原密码）" else "应用专用密码 / 授权码",
-                                        maxLines = 1,
-                                    )
-                                },
-                                supportingText = {
-                                    val cleanedLen = sanitizeAppPassword(password).length
-                                    val hint = if (password.any(Char::isWhitespace) && cleanedLen > 0) {
-                                        "保存时将自动去除空格（清理后 $cleanedLen 位）"
-                                    } else {
-                                        "粘贴 16 位应用密码 / 授权码时将自动去除空格"
-                                    }
-                                    Text(hint)
-                                },
-                                trailingIcon = {
-                                    IconButton(onClick = { showPassword = !showPassword }) {
-                                        Icon(
-                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showPassword) "隐藏授权码" else "显示授权码",
-                                        )
-                                    }
-                                },
-                                singleLine = true,
-                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        AuthType.OAUTH2 -> {
-                            OutlinedTextField(
-                                value = oauthClientId,
-                                onValueChange = { oauthClientId = it },
-                                label = {
-                                    Text(
-                                        text = if (isEditing) "新 OAuth Client ID（留空保留）" else "OAuth Client ID",
-                                        maxLines = 1,
-                                    )
-                                },
-                                supportingText = { Text("回调 URI：com.accounthub.app:/oauth2redirect") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        AuthType.WEB_TOTP -> {
-                            var showTotpSecret by remember { mutableStateOf(false) }
-                            val cleanedTotp = remember(totpSecret) { extractTotpSecret(totpSecret) }
-                            OutlinedTextField(
-                                value = totpSecret,
-                                onValueChange = { totpSecret = it },
-                                label = { Text("2FA TOTP 密钥（可选，Base32）", maxLines = 1) },
-                                supportingText = {
-                                    val msg = when {
-                                        totpSecret.trim().startsWith("otpauth://", ignoreCase = true) && cleanedTotp.isNotEmpty() ->
-                                            "已从 otpauth:// 链接自动提取 Base32 密钥（${cleanedTotp.length} 位）"
-                                        (totpSecret.contains('-') || totpSecret.any(Char::isWhitespace)) && cleanedTotp.isNotEmpty() ->
-                                            "保存时将自动清理横杠与空格（${cleanedTotp.length} 位 Base32）"
-                                        else -> "支持直接粘贴 Base32 密钥或 otpauth:// 二维码链接"
-                                    }
-                                    Text(msg)
-                                },
-                                trailingIcon = {
-                                    IconButton(onClick = { showTotpSecret = !showTotpSecret }) {
-                                        Icon(
-                                            imageVector = if (showTotpSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showTotpSecret) "隐藏密钥" else "显示密钥",
-                                        )
-                                    }
-                                },
-                                singleLine = true,
-                                visualTransformation = if (showTotpSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        AuthType.API_KEY, AuthType.AUTO_DETECT, AuthType.CUSTOM_API -> {
-                            if (needsCustomBaseUrl) {
+                    // 订阅通道凭据由上面的登录区产生，不再重复问 API Key / 2FA。
+                    if (channel == null) {
+                        when (activeAuthType) {
+                            AuthType.IMAP_APP_PASSWORD -> {
+                                var showPassword by remember { mutableStateOf(false) }
                                 OutlinedTextField(
-                                    value = baseUrl,
-                                    onValueChange = { baseUrl = it },
-                                    label = { Text("API Base URL (HTTPS) *", maxLines = 1) },
-                                    placeholder = { Text("https://api.example.com/v1", maxLines = 1) },
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    label = {
+                                        Text(
+                                            text = if (isEditing) "新应用密码 / 授权码（留空保留原密码）" else "应用专用密码 / 授权码",
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    supportingText = {
+                                        val cleanedLen = sanitizeAppPassword(password).length
+                                        val hint = if (password.any(Char::isWhitespace) && cleanedLen > 0) {
+                                            "保存时将自动去除空格（清理后 $cleanedLen 位）"
+                                        } else {
+                                            "粘贴 16 位应用密码 / 授权码时将自动去除空格"
+                                        }
+                                        Text(hint)
+                                    },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showPassword = !showPassword }) {
+                                            Icon(
+                                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showPassword) "隐藏授权码" else "显示授权码",
+                                            )
+                                        }
+                                    },
+                                    singleLine = true,
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            AuthType.OAUTH2 -> {
+                                OutlinedTextField(
+                                    value = oauthClientId,
+                                    onValueChange = { oauthClientId = it },
+                                    label = {
+                                        Text(
+                                            text = if (isEditing) "新 OAuth Client ID（留空保留）" else "OAuth Client ID",
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    supportingText = { Text("回调 URI：com.accounthub.app:/oauth2redirect") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
-                            var showApiKey by remember { mutableStateOf(false) }
-                            val keyHint = remember(apiKey) { detectApiKeyHint(apiKey) }
-                            OutlinedTextField(
-                                value = apiKey,
-                                onValueChange = { apiKey = it },
-                                label = {
-                                    Text(
-                                        text = if (isEditing) "新 API Key（留空保留原 Key）" else "API Key",
-                                        maxLines = 1,
+                            AuthType.WEB_TOTP -> {
+                                var showTotpSecret by remember { mutableStateOf(false) }
+                                val cleanedTotp = remember(totpSecret) { extractTotpSecret(totpSecret) }
+                                OutlinedTextField(
+                                    value = totpSecret,
+                                    onValueChange = { totpSecret = it },
+                                    label = { Text("2FA TOTP 密钥（可选，Base32）", maxLines = 1) },
+                                    supportingText = {
+                                        val msg = when {
+                                            totpSecret.trim().startsWith("otpauth://", ignoreCase = true) && cleanedTotp.isNotEmpty() ->
+                                                "已从 otpauth:// 链接自动提取 Base32 密钥（${cleanedTotp.length} 位）"
+                                            (totpSecret.contains('-') || totpSecret.any(Char::isWhitespace)) && cleanedTotp.isNotEmpty() ->
+                                                "保存时将自动清理横杠与空格（${cleanedTotp.length} 位 Base32）"
+                                            else -> "支持直接粘贴 Base32 密钥或 otpauth:// 二维码链接"
+                                        }
+                                        Text(msg)
+                                    },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showTotpSecret = !showTotpSecret }) {
+                                            Icon(
+                                                imageVector = if (showTotpSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showTotpSecret) "隐藏密钥" else "显示密钥",
+                                            )
+                                        }
+                                    },
+                                    singleLine = true,
+                                    visualTransformation = if (showTotpSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            AuthType.API_KEY, AuthType.AUTO_DETECT, AuthType.CUSTOM_API -> {
+                                if (needsCustomBaseUrl) {
+                                    OutlinedTextField(
+                                        value = baseUrl,
+                                        onValueChange = { baseUrl = it },
+                                        label = { Text("API Base URL (HTTPS) *", maxLines = 1) },
+                                        placeholder = { Text("https://api.example.com/v1", maxLines = 1) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
-                                },
-                                supportingText = keyHint?.let { hint -> { Text("已识别密钥特征：$hint") } },
-                                trailingIcon = {
-                                    IconButton(onClick = { showApiKey = !showApiKey }) {
-                                        Icon(
-                                            imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showApiKey) "隐藏 API Key" else "显示 API Key",
+                                }
+                                var showApiKey by remember { mutableStateOf(false) }
+                                val keyHint = remember(apiKey) { detectApiKeyHint(apiKey) }
+                                OutlinedTextField(
+                                    value = apiKey,
+                                    onValueChange = { apiKey = it },
+                                    label = {
+                                        Text(
+                                            text = if (isEditing) "新 API Key（留空保留原 Key）" else "API Key",
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    supportingText = keyHint?.let { hint -> { Text("已识别密钥特征：$hint") } },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                                            Icon(
+                                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showApiKey) "隐藏 API Key" else "显示 API Key",
+                                            )
+                                        }
+                                    },
+                                    singleLine = true,
+                                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (activePreset != null) {
+                                    val sourceAccount = remember(activePreset.id, editingAccount) {
+                                        editingAccount ?: onNewAccount(activePreset, activePreset.name)
+                                    }
+                                    val probeAccount = sourceAccount.copy(
+                                        baseUrl = baseUrl.trim(),
+                                        enabledRoutes = enabledRoutes,
+                                        upstreamRoutes = upstreamRoutes,
+                                    )
+                                    val enteredKey = apiKey.trim().ifBlank { null }
+                                    val storedAddress = editingAccount?.baseUrl?.trim()?.trimEnd('/')
+                                    val canReadModels = probeAccount.baseUrl.isNotBlank() &&
+                                        (enteredKey != null || (storedAddress != null && storedAddress == probeAccount.baseUrl.trimEnd('/')))
+                                    key(activePreset.id, probeAccount.baseUrl, enteredKey) {
+                                        ApiAccountModelPicker(
+                                            savedResult = if (enteredKey == null && storedAddress == probeAccount.baseUrl.trimEnd('/')) {
+                                                activeAccountId?.let(modelResults::get)
+                                            } else {
+                                                null
+                                            },
+                                            selected = selectedRelayModel,
+                                            canReadModels = canReadModels,
+                                            onRead = { onDiscoverApiModels(probeAccount, enteredKey) },
+                                            onCopyText = onCopyText,
+                                            onSelect = { model, result ->
+                                                val native = result?.routeEvidence?.keys?.singleOrNull()?.let(::setOf)
+                                                    ?: activePreset.routes.ifEmpty { enabledRoutes }
+                                                selectRelayModel(model, native)
+                                            },
                                         )
                                     }
-                                },
-                                singleLine = true,
-                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (activePreset != null) {
-                                val sourceAccount = remember(activePreset.id, editingAccount) {
-                                    editingAccount ?: onNewAccount(activePreset, activePreset.name)
                                 }
-                                val probeAccount = sourceAccount.copy(
-                                    baseUrl = baseUrl.trim(),
-                                    enabledRoutes = enabledRoutes,
-                                    upstreamRoutes = upstreamRoutes,
-                                )
-                                val enteredKey = apiKey.trim().ifBlank { null }
-                                val storedAddress = editingAccount?.baseUrl?.trim()?.trimEnd('/')
-                                val canReadModels = probeAccount.baseUrl.isNotBlank() &&
-                                    (enteredKey != null || (storedAddress != null && storedAddress == probeAccount.baseUrl.trimEnd('/')))
-                                key(activePreset.id, probeAccount.baseUrl, enteredKey) {
-                                    ApiAccountModelPicker(
-                                        savedResult = if (enteredKey == null && storedAddress == probeAccount.baseUrl.trimEnd('/')) {
-                                            activeAccountId?.let(modelResults::get)
-                                        } else {
-                                            null
-                                        },
-                                        selected = selectedRelayModel,
-                                        canReadModels = canReadModels,
-                                        onRead = { onDiscoverApiModels(probeAccount, enteredKey) },
-                                        onCopyText = onCopyText,
-                                        onSelect = { model, result ->
-                                            val native = result?.routeEvidence?.keys?.singleOrNull()?.let(::setOf)
-                                                ?: activePreset.routes.ifEmpty { enabledRoutes }
-                                            selectRelayModel(model, native)
-                                        },
-                                    )
+                                if (baseUrl.isNotBlank() && apiKey.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("保存后自动探测余额与协议", style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                text = "自动识别可用模型、查额接口与上游协议",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(checked = autoProbeOnSave, onCheckedChange = { autoProbeOnSave = it })
+                                    }
                                 }
                             }
-                            if (baseUrl.isNotBlank() && apiKey.isNotBlank()) {
+                        }
+                    }
+                    // 4. Collapsible Advanced Options (Group, Note, API/Relay/Custom Probe)
+                    val supportsRelay = isApiAccount || channel != null
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showAdvanced = !showAdvanced }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = when {
+                                isApiAccount -> "高级选项（分组、备注、查额与反代）"
+                                supportsRelay -> "高级选项（分组、备注与反代）"
+                                else -> "高级选项（分组与备注）"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(
+                            imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showAdvanced,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(density.rowSpacing),
+                                verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
+                            ) {
+                                OutlinedTextField(
+                                    value = customGroup,
+                                    onValueChange = { customGroup = it },
+                                    label = { Text("自定义分组", maxLines = 1) },
+                                    singleLine = true,
+                                    modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = customNote,
+                                    onValueChange = { customNote = it },
+                                    label = { Text("自定义备注", maxLines = 1) },
+                                    singleLine = true,
+                                    modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
+                                )
+                            }
+
+                            if (activeCategory == Category.EMAIL) {
+                                OutlinedTextField(
+                                    value = customUsername,
+                                    onValueChange = { customUsername = it },
+                                    label = { Text("自定义登录用户名（默认同邮箱地址）", maxLines = 1) },
+                                    trailingIcon = { CopyAccountValue("自定义登录用户名", customUsername, onCopyText) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            if (isApiAccount) {
+                                HorizontalDivider()
+                                if (!needsCustomBaseUrl) {
+                                    OutlinedTextField(
+                                        value = baseUrl,
+                                        onValueChange = { baseUrl = it },
+                                        label = { Text("API Base URL（已预填官方地址）", maxLines = 1) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+
+                                Text("查额方式", style = MaterialTheme.typography.labelLarge)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    BillingProbe.entries.forEach { probe ->
+                                        FilterChip(
+                                            selected = billingProbe == probe,
+                                            onClick = { billingProbe = probe },
+                                            label = { Text(probe.displayLabel(), maxLines = 1, softWrap = false) },
+                                        )
+                                    }
+                                }
+
+                                if (billingProbe == BillingProbe.CUSTOM) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .hubContainer(
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                            )
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text("自定义查额（JSON Pointer）", style = MaterialTheme.typography.labelLarge)
+                                        OutlinedTextField(
+                                            value = customPath,
+                                            onValueChange = { customPath = it },
+                                            label = { Text("路径 *（如 /billing/wallet）", maxLines = 1) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        OutlinedTextField(
+                                            value = customRemainingPtr,
+                                            onValueChange = { customRemainingPtr = it },
+                                            label = { Text("剩余量 Pointer *", maxLines = 1) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            OutlinedTextField(
+                                                value = customLimitPtr,
+                                                onValueChange = { customLimitPtr = it },
+                                                label = { Text("限额 Pointer", maxLines = 1) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            OutlinedTextField(
+                                                value = customCurrency,
+                                                onValueChange = { customCurrency = it.uppercase() },
+                                                label = { Text("币种", maxLines = 1) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = customResetPtr,
+                                            onValueChange = { customResetPtr = it },
+                                            label = { Text("重置时间 Pointer（可选）", maxLines = 1) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (supportsRelay) {
+                                if (!isApiAccount) {
+                                    HorizontalDivider()
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("保存后自动探测余额与协议", style = MaterialTheme.typography.titleSmall)
+                                        Text("加入本地反代网关（Pocket Relay）", style = MaterialTheme.typography.titleSmall)
                                         Text(
-                                            text = "自动识别可用模型、查额接口与上游协议",
+                                            "仅在 127.0.0.1 本地代理时参与调度",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    Switch(checked = autoProbeOnSave, onCheckedChange = { autoProbeOnSave = it })
+                                    Switch(checked = relayEnabled, onCheckedChange = { relayEnabled = it })
                                 }
-                            }
-                        }
-                    }
-                }
-                // 4. Collapsible Advanced Options (Group, Note, API/Relay/Custom Probe)
-                val supportsRelay = isApiAccount || channel != null
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showAdvanced = !showAdvanced }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = when {
-                            isApiAccount -> "高级选项（分组、备注、查额与反代）"
-                            supportsRelay -> "高级选项（分组、备注与反代）"
-                            else -> "高级选项（分组与备注）"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Icon(
-                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
 
-                AnimatedVisibility(
-                    visible = showAdvanced,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = customGroup,
-                                onValueChange = { customGroup = it },
-                                label = { Text("自定义分组", maxLines = 1) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedTextField(
-                                value = customNote,
-                                onValueChange = { customNote = it },
-                                label = { Text("自定义备注", maxLines = 1) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                                if (relayEnabled || enabledRoutes.isNotEmpty() || upstreamRoutes.isNotEmpty()) {
+                                    Text("入站接收协议", style = MaterialTheme.typography.labelLarge)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        RelayRoute.entries.forEach { route ->
+                                            FilterChip(
+                                                selected = route in enabledRoutes,
+                                                onClick = {
+                                                    enabledRoutes = if (route in enabledRoutes) {
+                                                        enabledRoutes - route
+                                                    } else {
+                                                        enabledRoutes + route
+                                                    }
+                                                },
+                                                label = { Text(route.displayLabel(), maxLines = 1, softWrap = false) },
+                                            )
+                                        }
+                                    }
 
-                        if (activeCategory == Category.EMAIL) {
-                            OutlinedTextField(
-                                value = customUsername,
-                                onValueChange = { customUsername = it },
-                                label = { Text("自定义登录用户名（默认同邮箱地址）", maxLines = 1) },
-                                trailingIcon = { CopyAccountValue("自定义登录用户名", customUsername, onCopyText) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                                    Text("上游原生协议（留空沿用入站）", style = MaterialTheme.typography.labelLarge)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        RelayRoute.entries.forEach { route ->
+                                            FilterChip(
+                                                selected = route in upstreamRoutes,
+                                                onClick = {
+                                                    upstreamRoutes = if (route in upstreamRoutes) {
+                                                        upstreamRoutes - route
+                                                    } else {
+                                                        upstreamRoutes + route
+                                                    }
+                                                },
+                                                label = { Text(route.displayLabel(), maxLines = 1, softWrap = false) },
+                                            )
+                                        }
+                                    }
 
-                        if (isApiAccount) {
-                            HorizontalDivider()
-                            if (!needsCustomBaseUrl) {
-                                OutlinedTextField(
-                                    value = baseUrl,
-                                    onValueChange = { baseUrl = it },
-                                    label = { Text("API Base URL（已预填官方地址）", maxLines = 1) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-
-                            Text("查额方式", style = MaterialTheme.typography.labelLarge)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                BillingProbe.entries.forEach { probe ->
-                                    FilterChip(
-                                        selected = billingProbe == probe,
-                                        onClick = { billingProbe = probe },
-                                        label = { Text(probe.displayLabel(), maxLines = 1, softWrap = false) },
-                                    )
-                                }
-                            }
-
-                            if (billingProbe == BillingProbe.CUSTOM) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .hubContainer(
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainer,
-                                        )
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text("自定义查额（JSON Pointer）", style = MaterialTheme.typography.labelLarge)
-                                    OutlinedTextField(
-                                        value = customPath,
-                                        onValueChange = { customPath = it },
-                                        label = { Text("路径 *（如 /billing/wallet）", maxLines = 1) },
-                                        singleLine = true,
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    OutlinedTextField(
-                                        value = customRemainingPtr,
-                                        onValueChange = { customRemainingPtr = it },
-                                        label = { Text("剩余量 Pointer *", maxLines = 1) },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(density.rowSpacing),
+                                        verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
                                     ) {
                                         OutlinedTextField(
-                                            value = customLimitPtr,
-                                            onValueChange = { customLimitPtr = it },
-                                            label = { Text("限额 Pointer", maxLines = 1) },
+                                            value = poolIdsText,
+                                            onValueChange = { poolIdsText = it },
+                                            label = { Text("调度池", maxLines = 1) },
                                             singleLine = true,
-                                            modifier = Modifier.weight(1f),
+                                            modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
                                         )
                                         OutlinedTextField(
-                                            value = customCurrency,
-                                            onValueChange = { customCurrency = it.uppercase() },
-                                            label = { Text("币种", maxLines = 1) },
+                                            value = concurrencyText,
+                                            onValueChange = { concurrencyText = it.filter(Char::isDigit) },
+                                            label = { Text("并发上限", maxLines = 1) },
                                             singleLine = true,
-                                            modifier = Modifier.weight(1f),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
                                         )
                                     }
+
                                     OutlinedTextField(
-                                        value = customResetPtr,
-                                        onValueChange = { customResetPtr = it },
-                                        label = { Text("重置时间 Pointer（可选）", maxLines = 1) },
-                                        singleLine = true,
+                                        value = modelAliasesText,
+                                        onValueChange = { modelAliasesText = it },
+                                        label = { Text("模型别名（每行 alias=real-model）", maxLines = 1) },
+                                        trailingIcon = { CopyAccountValue("模型别名", modelAliasesText, onCopyText) },
+                                        minLines = 2,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
-                                }
-                            }
-                        }
 
-                        if (supportsRelay) {
-                            if (!isApiAccount) {
-                                HorizontalDivider()
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("加入本地反代网关（Pocket Relay）", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "仅在 127.0.0.1 本地代理时参与调度",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(checked = relayEnabled, onCheckedChange = { relayEnabled = it })
-                            }
-
-                            if (relayEnabled || enabledRoutes.isNotEmpty() || upstreamRoutes.isNotEmpty()) {
-                                Text("入站接收协议", style = MaterialTheme.typography.labelLarge)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    RelayRoute.entries.forEach { route ->
-                                        FilterChip(
-                                            selected = route in enabledRoutes,
-                                            onClick = {
-                                                enabledRoutes = if (route in enabledRoutes) {
-                                                    enabledRoutes - route
-                                                } else {
-                                                    enabledRoutes + route
-                                                }
-                                            },
-                                            label = { Text(route.displayLabel(), maxLines = 1, softWrap = false) },
-                                        )
-                                    }
-                                }
-
-                                Text("上游原生协议（留空沿用入站）", style = MaterialTheme.typography.labelLarge)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    RelayRoute.entries.forEach { route ->
-                                        FilterChip(
-                                            selected = route in upstreamRoutes,
-                                            onClick = {
-                                                upstreamRoutes = if (route in upstreamRoutes) {
-                                                    upstreamRoutes - route
-                                                } else {
-                                                    upstreamRoutes + route
-                                                }
-                                            },
-                                            label = { Text(route.displayLabel(), maxLines = 1, softWrap = false) },
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = poolIdsText,
-                                        onValueChange = { poolIdsText = it },
-                                        label = { Text("调度池", maxLines = 1) },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(0.55f),
-                                    )
-                                    OutlinedTextField(
-                                        value = concurrencyText,
-                                        onValueChange = { concurrencyText = it.filter(Char::isDigit) },
-                                        label = { Text("并发上限", maxLines = 1) },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.weight(0.45f),
-                                    )
-                                }
-
-                                OutlinedTextField(
-                                    value = modelAliasesText,
-                                    onValueChange = { modelAliasesText = it },
-                                    label = { Text("模型别名（每行 alias=real-model）", maxLines = 1) },
-                                    trailingIcon = { CopyAccountValue("模型别名", modelAliasesText, onCopyText) },
-                                    minLines = 2,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text("请求类型（防 4× 扣费）", style = MaterialTheme.typography.labelLarge)
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        FilterChip(
-                                            selected = requestType == "standard",
-                                            onClick = { requestType = "standard" },
-                                            label = { Text("standard", maxLines = 1, softWrap = false) },
-                                        )
-                                        FilterChip(
-                                            selected = requestType == "agent",
-                                            onClick = { requestType = "agent" },
-                                            label = { Text("agent", maxLines = 1, softWrap = false) },
-                                        )
+                                        Text("请求类型（防 4× 扣费）", style = MaterialTheme.typography.labelLarge)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            FilterChip(
+                                                selected = requestType == "standard",
+                                                onClick = { requestType = "standard" },
+                                                label = { Text("standard", maxLines = 1, softWrap = false) },
+                                            )
+                                            FilterChip(
+                                                selected = requestType == "agent",
+                                                onClick = { requestType = "agent" },
+                                                label = { Text("agent", maxLines = 1, softWrap = false) },
+                                            )
+                                        }
                                     }
-                                }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = "HTTP 400 触发账号冷却",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Switch(checked = http400Cooldown, onCheckedChange = { http400Cooldown = it })
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "HTTP 400 触发账号冷却",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(checked = http400Cooldown, onCheckedChange = { http400Cooldown = it })
+                                    }
                                 }
                             }
                         }
@@ -1165,7 +1180,7 @@ fun AccountEditorSheet(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(Modifier.padding(start = 12.dp)) {
+                        Box(Modifier.heightIn(max = 88.dp).verticalScroll(rememberScrollState()).padding(start = density.cardPadding)) {
                             CopyableAccountText("保存错误", error, onCopyText, color = MaterialTheme.colorScheme.onErrorContainer)
                         }
                     }
@@ -1174,8 +1189,8 @@ fun AccountEditorSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(bottom = density.rowSpacing),
+                    horizontalArrangement = Arrangement.spacedBy(density.rowSpacing),
                 ) {
                     OutlinedButton(
                         enabled = !saving,
@@ -1459,6 +1474,7 @@ private fun ApiAccountModelPicker(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountModelPicker(
     result: QuotaProbeResult?,
@@ -1473,7 +1489,7 @@ private fun AccountModelPicker(
     val modelIds = result?.modelIds.orEmpty()
     var menuOpen by remember { mutableStateOf(false) }
     var manualId by remember { mutableStateOf("") }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (onRefresh != null) {
             TextButton(onClick = onRefresh, enabled = canRefresh) {
                 Text(if (fetching) "正在读取…" else "读取模型")

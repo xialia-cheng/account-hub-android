@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -31,13 +32,10 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -471,27 +469,13 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     hasUpdateAvailable = hasUpdate,
                 )
             },
-            floatingActionButton = {
-                if (destination == HubDestination.ACCOUNTS && state.allAccounts.isNotEmpty()) {
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            haptics.click()
-                            editingAccount = null
-                            showEditor = true
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                        text = { Text("添加账号") },
-                    )
-                }
-            },
         ) { innerPadding ->
             AnimatedContent(
                 targetState = destination,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .imePadding(),
                 transitionSpec = {
                     val isForward = targetState.ordinal >= initialState.ordinal
