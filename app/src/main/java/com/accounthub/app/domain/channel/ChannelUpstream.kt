@@ -3,6 +3,7 @@ package com.accounthub.app.domain.channel
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.RelayRoute
+import com.accounthub.app.util.isValidHeaderSecret
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -17,6 +18,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 把「网关入站的 OpenAI 请求」改写成各订阅通道官方客户端真正发出的那个请求。
@@ -31,7 +33,7 @@ import java.util.UUID
 class ChannelUpstream(
     private val auth: ChannelAuth,
     /** Qoder 的 COSY 会话按账号缓存，access token 变了就重建。 */
-    private val cosySessions: MutableMap<String, Pair<String, QoderCosy.Session>> = mutableMapOf(),
+    private val cosySessions: MutableMap<String, Pair<String, QoderCosy.Session>> = ConcurrentHashMap(),
 ) {
 
     private val jsonMedia = "application/json".toMediaType()
@@ -47,6 +49,7 @@ class ChannelUpstream(
     ): Request {
         val token = credentials.channelAccessToken?.takeIf(String::isNotBlank)
             ?: error("Channel account is missing its access token")
+        require(isValidHeaderSecret(token)) { "通道凭证包含非法字符或换行，请重新登录或重新粘贴" }
         val region = credentials.channelRegion
         val spec = channel.upstream
         val rewritten = body(channel, accountId, credentials, body, stream)
@@ -57,7 +60,7 @@ class ChannelUpstream(
             else -> (spec.base(region).trimEnd('/') + path).toHttpUrl()
         }
         val payload = when (channel) {
-            Channel.QODER -> QoderCosy.encode(rewritten.toString().toByteArray())
+            Channel.QODER -> QoderCosy.encode(rewritten.toString().toByteArray(Charsets.UTF_8))
             else -> rewritten.toString()
         }
         val builder = Request.Builder()
@@ -121,11 +124,11 @@ class ChannelUpstream(
     private fun traeBody(body: JsonObject, stream: Boolean): JsonObject {
         val messages = body.array("messages").map { element ->
             val message = element as? JsonObject ?: return@map element
-            val role = when (val raw = message.text("role")) {
+            val role = when (message.text("role")) {
                 "human", "user" -> "user"
                 "ai", "model", "assistant" -> "assistant"
-                "system" -> "system"
-                else -> if (raw == null) "user" else "user"
+                "system", "developer" -> "system"
+                else -> "user"
             }
             buildJsonObject {
                 put("role", role)
@@ -334,8 +337,9 @@ class ChannelUpstream(
     }
 
     private fun qoderSession(accountId: String, credentials: Credentials, token: String): QoderCosy.Session {
-        val cached = cosySessions[accountId]
-        if (cached != null && cached.first == token) return cached.second
+        cosySessions[accountId]?.let { cached ->
+            if (cached.first == token) return cached.second
+        }
         val session = QoderCosy.Session(
             uid = uuid(accountId, "uid"),
             nickname = "",
@@ -410,14 +414,16 @@ class ChannelUpstream(
     /** Trae 的模型列表端点，供模型发现使用。 */
     fun modelsRequest(channel: Channel, accountId: String, credentials: Credentials): Request? {
         val path = channel.upstream.modelsPath ?: return null
+        val token = credentials.channelAccessToken?.takeIf(String::isNotBlank) ?: return null
+        require(isValidHeaderSecret(token)) { "通道凭证包含非法字符或换行，请重新登录或重新粘贴" }
         val region = credentials.channelRegion
         return Request.Builder()
             .url((channel.upstream.base(region).trimEnd('/') + path).toHttpUrl())
             .header("User-Agent", channel.fingerprint.userAgentFor(region))
-            .header("Authorization", "${channel.fingerprint.authorizationScheme} ${credentials.channelAccessToken.orEmpty()}")
+            .header("Authorization", "${channel.fingerprint.authorizationScheme} $token")
             .apply {
                 channel.fingerprint.duplicatedTokenHeader?.let {
-                    header(it, credentials.channelAccessToken.orEmpty())
+                    header(it, token)
                 }
                 auth.identityHeaders(channel, accountId, region).forEach { (name, value) -> header(name, value) }
             }

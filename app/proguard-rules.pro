@@ -14,6 +14,7 @@
 -keepclasseswithmembers class com.accounthub.app.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep enum com.accounthub.app.domain.model.** { *; }
 
 # JavaMail & Activation (reflection-based providers)
 -keep class javax.mail.** { *; }

@@ -482,6 +482,7 @@ fun Modifier.agslEnergySheen(
         label = "energyPhase",
     )
     drawBehind {
+        if (size.width <= 0f || size.height <= 0f) return@drawBehind
         shader.setFloatUniform("uSize", size.width, size.height)
         shader.setFloatUniform("uTime", phaseState.value)
         shader.setFloatUniform("uColorA", primary.red, primary.green, primary.blue, primary.alpha)

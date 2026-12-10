@@ -2,7 +2,10 @@ package com.accounthub.app.domain.channel
 
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Credentials
+import com.accounthub.app.util.isValidHeaderSecret
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -34,7 +37,11 @@ data class DeviceCodeChallenge(
 )
 
 /** 通道鉴权失败。所有可展示给用户的失败都走这里，message 直接上界面。 */
-class ChannelAuthException(message: String, val statusCode: Int = 0) : IOException(message)
+class ChannelAuthException(
+    message: String,
+    val statusCode: Int = 0,
+    internal val isTransient: Boolean = false,
+) : IOException(message)
 
 /**
  * 各订阅通道的 OAuth 实现。
@@ -42,7 +49,7 @@ class ChannelAuthException(message: String, val statusCode: Int = 0) : IOExcepti
  * 请求一律按官方客户端的形态发：UA 用通道自己的、表单字段与官方一致、专属头一个不少。
  * 上游就是靠这些判断「请求是不是官方客户端发的」。
  *
- * 本类全部是阻塞方法，调用方负责切到 IO 线程（RelayServer 用 runInterruptible）。
+ * 阻塞方法由调用方切到 IO 线程；`suspend` 轮询方法内部已切到 `Dispatchers.IO`。
  */
 class ChannelAuth(private val http: OkHttpClient) {
 
@@ -166,6 +173,7 @@ class ChannelAuth(private val http: OkHttpClient) {
         val spec = channel.oauth as? OAuthSpec.DeviceCode
             ?: throw ChannelAuthException("该通道不支持设备码登录")
         var interval = challenge.intervalSeconds
+        var transientErrors = 0
         val deadline = System.currentTimeMillis() + challenge.expiresInSeconds * 1000L
         while (System.currentTimeMillis() < deadline) {
             delay(interval * 1000L)
@@ -174,7 +182,13 @@ class ChannelAuth(private val http: OkHttpClient) {
                 .add("device_code", challenge.deviceCode)
                 .add("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
                 .build()
-            val (status, json) = formJson(channel, spec.tokenEndpoint, form)
+            val (status, json) = try {
+                withContext(Dispatchers.IO) { formJson(channel, spec.tokenEndpoint, form) }
+            } catch (err: ChannelAuthException) {
+                if (err.isTransient && ++transientErrors <= 3) continue
+                throw err
+            }
+            transientErrors = 0
             val token = json.text("access_token")
             if (status in 200..299 && token != null) return tokensFrom(json)
             when (json.text("error")) {
@@ -214,11 +228,21 @@ class ChannelAuth(private val http: OkHttpClient) {
             .header("User-Agent", channel.fingerprint.userAgent)
             .get()
             .build()
+        var transientErrors = 0
         val deadline = System.currentTimeMillis() + timeoutSeconds * 1000L
         while (System.currentTimeMillis() < deadline) {
             delay(intervalSeconds * 1000L)
-            val (status, json) = runCatching { execute(request) }
-                .getOrElse { continue }
+            val (status, json) = try {
+                withContext(Dispatchers.IO) { execute(request) }
+            } catch (err: ChannelAuthException) {
+                if (err.statusCode == 404) {
+                    transientErrors = 0
+                    continue
+                }
+                if (err.isTransient && ++transientErrors <= 5) continue
+                throw err
+            }
+            transientErrors = 0
             // 404 = 用户还没在网页上完成授权。
             if (status == 404) continue
             val token = json.text("token") ?: json.text("access_token")
@@ -234,6 +258,9 @@ class ChannelAuth(private val http: OkHttpClient) {
      * Copilot 会话 token。
      */
     fun exchangeCopilotSession(githubToken: String): ChannelTokens {
+        if (!isValidHeaderSecret(githubToken)) {
+            throw ChannelAuthException("GitHub 令牌包含非法字符")
+        }
         val request = Request.Builder()
             .url("https://api.github.com/copilot_internal/v2/token")
             .header("Authorization", "token $githubToken")
@@ -377,7 +404,12 @@ class ChannelAuth(private val http: OkHttpClient) {
         } catch (error: ChannelAuthException) {
             throw error
         } catch (error: IOException) {
-            throw ChannelAuthException("请求失败，请检查网络：${error.message ?: "未知错误"}")
+            throw ChannelAuthException(
+                message = "请求失败，请检查网络：${error.message ?: "未知错误"}",
+                isTransient = true,
+            )
+        } catch (error: IllegalArgumentException) {
+            throw ChannelAuthException(error.message ?: "请求参数不合法")
         }
         response.use { resolved ->
             val body = resolved.body?.string().orEmpty()

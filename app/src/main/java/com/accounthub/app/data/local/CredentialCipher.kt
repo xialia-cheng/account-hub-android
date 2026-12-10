@@ -6,7 +6,9 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.accounthub.app.domain.model.Credentials
 import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -35,10 +37,13 @@ internal class KeystoreCredentialCipher(
         val (iv, ciphertext) = try {
             encryptWithKey(secretKey(), plaintext)
         } catch (_: UnrecoverableKeyException) {
-            invalidateCachedKey()
+            resetKeyEntry()
             encryptWithKey(secretKey(), plaintext)
         } catch (_: KeyPermanentlyInvalidatedException) {
-            invalidateCachedKey()
+            resetKeyEntry()
+            encryptWithKey(secretKey(), plaintext)
+        } catch (_: ProviderException) {
+            resetKeyEntry()
             encryptWithKey(secretKey(), plaintext)
         }
         check(iv.size == GCM_IV_LENGTH) { "Unexpected GCM IV length" }
@@ -64,6 +69,9 @@ internal class KeystoreCredentialCipher(
         } catch (err: KeyPermanentlyInvalidatedException) {
             invalidateCachedKey()
             throw err
+        } catch (err: ProviderException) {
+            invalidateCachedKey()
+            throw GeneralSecurityException("Keystore provider error during decryption", err)
         }
     }
 
@@ -83,6 +91,18 @@ internal class KeystoreCredentialCipher(
     private fun invalidateCachedKey() {
         synchronized(keyLock) {
             cachedKey = null
+        }
+    }
+
+    private fun resetKeyEntry() {
+        synchronized(keyLock) {
+            cachedKey = null
+            runCatching {
+                val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                if (keyStore.containsAlias(alias)) {
+                    keyStore.deleteEntry(alias)
+                }
+            }
         }
     }
 

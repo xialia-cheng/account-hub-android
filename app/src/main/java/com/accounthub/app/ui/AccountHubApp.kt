@@ -370,7 +370,11 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     icon = androidx.compose.material.icons.Icons.Rounded.Key,
                     onClick = {
                         scope.launch {
-                            copyToClipboard("POCKET_RELAY_TOKEN", hub.relayToken(), sensitive = true)
+                            com.accounthub.app.util.runSuspendCatching { hub.relayToken() }
+                                .onSuccess { token -> copyToClipboard("POCKET_RELAY_TOKEN", token, sensitive = true) }
+                                .onFailure { err ->
+                                    snackbarHostState.showSnackbar("读取本地网关令牌失败：${err.message ?: "Keystore 异常"}")
+                                }
                         }
                     },
                 ),
@@ -530,14 +534,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             onSendMail = hub::sendMail,
                             onStartOAuth = { accountId, config ->
                                 scope.launch {
-                                    runCatching { hub.authorizationIntent(accountId, config) }
-                                        .onSuccess { intent ->
-                                            pendingOAuthAccountId = accountId
-                                            oauthLauncher.launch(intent)
-                                        }
-                                        .onFailure { err ->
-                                            snackbarHostState.showSnackbar(err.message ?: "请先在账号中配置 OAuth Client ID")
-                                        }
+                                    runCatching {
+                                        val intent = hub.authorizationIntent(accountId, config)
+                                        pendingOAuthAccountId = accountId
+                                        oauthLauncher.launch(intent)
+                                    }.onFailure { err ->
+                                        pendingOAuthAccountId = null
+                                        snackbarHostState.showSnackbar(err.message ?: "请先在账号中配置 OAuth Client ID 并安装浏览器")
+                                    }
                                 }
                             },
                             onOpenConsole = ::openConsole,
@@ -558,10 +562,17 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 onReadPoolStatus = hub::relaySchedulerSnapshot,
                                 onClearCooldown = hub::clearRelayCooldown,
                                 onCopyText = ::copyToClipboard,
+                                onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                                 onSaveConfigFile = { filename, text ->
                                     pendingExportName = filename
                                     pendingExportText = text
-                                    createDocumentLauncher.launch(filename)
+                                    runCatching { createDocumentLauncher.launch(filename) }.onFailure {
+                                        pendingExportName = null
+                                        pendingExportText = null
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("未找到系统文件选择器，请改用「复制内容」")
+                                        }
+                                    }
                                 },
                             )
                         }
@@ -639,7 +650,9 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 onChannelCode = hub::submitChannelCode,
                 onChannelToken = { id, raw -> hub.submitChannelToken(id, raw, state.channelRegions[id]) },
                 onChannelRegion = hub::setChannelRegion,
+                onLoadChannelRegion = hub::loadChannelRegion,
                 onChannelCancel = hub::cancelChannelSignIn,
+                onDiscardChannelDraft = hub::discardUnauthenticatedChannelDraft,
                 onDismiss = {
                     showEditor = false
                     editingAccount = null

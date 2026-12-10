@@ -48,6 +48,7 @@ import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -134,7 +135,8 @@ class RelayServer(
         }
         try {
             withContext(Dispatchers.IO) { engine.start(wait = false) }
-            val activePort = engine.engine.resolvedConnectors().single().port
+            val activePort = engine.engine.resolvedConnectors().firstOrNull()?.port
+                ?: error("Relay server failed to bind a local connector")
             server = engine
             _runningPort.value = activePort
             activePort
@@ -154,7 +156,7 @@ class RelayServer(
     private suspend fun ApplicationCall.authorize(token: String): Boolean {
         val provided = request.headers["Authorization"]?.takeIf { it.startsWith("Bearer ", true) }?.substring(7)
             ?: request.headers["x-api-key"] ?: request.headers["x-goog-api-key"]
-        if (provided == null || !MessageDigest.isEqual(token.toByteArray(), provided.toByteArray())) {
+        if (provided == null || !MessageDigest.isEqual(token.toByteArray(Charsets.UTF_8), provided.toByteArray(Charsets.UTF_8))) {
             problem(401, "Invalid local gateway token")
             return false
         }
@@ -164,8 +166,9 @@ class RelayServer(
     private suspend fun collectPoolModels(pool: String): List<String> {
         val now = System.currentTimeMillis()
         val accounts = repository.relayAccounts().filter { account ->
+            val subscription = Channel.of(account.presetId) != null
             pool in account.poolIds &&
-                account.baseUrl.isNotBlank() &&
+                (subscription || account.baseUrl.isNotBlank()) &&
                 account.enabledRoutes.isNotEmpty() &&
                 account.expiryDateEpochMs?.let { it <= now } != true
         }
@@ -175,7 +178,7 @@ class RelayServer(
             } else {
                 discoveredModels[account.id].orEmpty()
             }
-        }.distinct().sorted()
+        }.filter(String::isNotBlank).distinct().sorted()
     }
 
     private suspend fun ApplicationCall.respondModels() {
@@ -298,7 +301,13 @@ class RelayServer(
     ): Failure? {
         val candidate = lease.candidate
         val account = candidate.account
-        val current = repository.findWithCredentials(account.id)
+        val current = try {
+            repository.findWithCredentials(account.id)
+        } catch (_: GeneralSecurityException) {
+            return Failure(503, "Account credentials could not be decrypted", true)
+        } catch (_: IllegalStateException) {
+            return Failure(503, "Account credentials could not be decrypted", true)
+        }
         if (current == null || !current.first.relayEnabled || current.first.baseUrl != account.baseUrl ||
             current.first.modelAliases != account.modelAliases || route !in current.first.enabledRoutes ||
             payload.pool !in current.first.poolIds ||
@@ -424,10 +433,16 @@ class RelayServer(
                         cancelHandle.dispose()
                     }
                 } else {
+                    val isSseResponse = channel == Channel.QODER ||
+                        upstream.header("Content-Type")?.contains("text/event-stream", ignoreCase = true) == true
                     val upstreamBody = runInterruptible(Dispatchers.IO) {
-                        if (source.request(MAX_RESPONSE_BYTES + 1)) throw IOException("Upstream response too large")
                         try {
-                            parseObject(source.readUtf8())
+                            if (channel != null && isSseResponse) {
+                                aggregateChannelSse(SseReader(source), ChannelStreamDecoder(channel), candidate.model)
+                            } else {
+                                if (source.request(MAX_RESPONSE_BYTES + 1)) throw IOException("Upstream response too large")
+                                parseObject(source.readUtf8())
+                            }
                         } catch (err: UnsupportedTranslation) {
                             lease.coolDown(DEFAULT_COOLDOWN_MS)
                             throw err
@@ -497,7 +512,8 @@ class RelayServer(
         // 同一账号同时只允许一个刷新，避免并发请求把 refresh_token 用废。
         val lock = refreshLocks.getOrPut(accountId) { Mutex() }
         return lock.withLock {
-            val latest = repository.findWithCredentials(accountId)?.second ?: return@withLock credentials
+            val latest = runCatching { repository.findWithCredentials(accountId)?.second }.getOrNull()
+                ?: return@withLock credentials
             if (!channelAuth.needsRefresh(latest)) return@withLock latest
             try {
                 val tokens = withContext(Dispatchers.IO) { channelAuth.refresh(channel, latest) }
@@ -519,8 +535,80 @@ class RelayServer(
     private fun channelFrames(decoder: ChannelStreamDecoder?, frame: SseFrame): List<SseFrame> {
         if (decoder == null) return listOf(frame)
         return decoder.decode(SseFrameLike(frame.event, frame.data)).map { data ->
-            SseFrame(if (data == "[DONE]") null else frame.event, data)
+            SseFrame(event = null, data = data)
         }
+    }
+
+    private fun aggregateChannelSse(
+        reader: SseReader,
+        decoder: ChannelStreamDecoder,
+        model: String,
+    ): JsonObject {
+        val text = StringBuilder()
+        val reasoning = StringBuilder()
+        val tools = sortedMapOf<Int, ToolFragments>()
+        var id: String? = null
+        var resolvedModel = model
+        var finishReason = "stop"
+        var usage = Usage()
+        var totalChars = 0
+
+        while (true) {
+            val raw = reader.read() ?: break
+            for (frame in channelFrames(decoder, raw)) {
+                if (frame.isPing || frame.data == "[DONE]") continue
+                val chunk = parseObject(frame.data)
+                streamErrorStatus(frame)?.let { throw RetryableStreamError(it) }
+                if (chunk.streamError() != null) {
+                    val msg = chunk.streamError()?.text("message") ?: "Upstream channel returned an error"
+                    unsupported(msg)
+                }
+                id = chunk.text("id") ?: id
+                resolvedModel = chunk.text("model")?.takeIf(String::isNotBlank) ?: resolvedModel
+                usage = usage.merge(Usage.from(chunk))
+                val choice = chunk.objects("choices").firstOrNull() ?: continue
+                finishReason = choice.text("finish_reason") ?: finishReason
+                val delta = choice.obj("delta") ?: choice.obj("message")
+                delta?.text("content")?.let { part ->
+                    totalChars += part.length
+                    if (totalChars > MAX_RESPONSE_BYTES) throw IOException("Upstream response too large")
+                    text.append(part)
+                }
+                delta?.text("reasoning_content")?.let { part ->
+                    totalChars += part.length
+                    if (totalChars > MAX_RESPONSE_BYTES) throw IOException("Upstream response too large")
+                    reasoning.append(part)
+                }
+                delta?.objects("tool_calls")?.forEach { call ->
+                    val index = call.integer("index") ?: 0
+                    tools.getOrPut(index) { ToolFragments() }.append(call.text("id"), call.obj("function"))
+                }
+            }
+        }
+
+        val message = buildJsonObject {
+            put("role", "assistant")
+            put("content", text.toString())
+            if (reasoning.isNotEmpty()) put("reasoning_content", reasoning.toString())
+            if (tools.isNotEmpty()) {
+                put("tool_calls", JsonArray(tools.values.map { it.finish() }))
+            }
+        }
+        val envelope = buildJsonObject {
+            put("id", id ?: "chatcmpl-${UUID.randomUUID()}")
+            put("model", resolvedModel)
+            if (usage.input > 0 || usage.output > 0) {
+                put(
+                    "usage",
+                    buildJsonObject {
+                        put("prompt_tokens", usage.input)
+                        put("completion_tokens", usage.output)
+                    },
+                )
+            }
+        }
+        val resolvedStop = if (tools.isNotEmpty() && finishReason == "stop") "tool_calls" else finishReason
+        return completion(envelope, message, resolvedStop)
     }
 
     private suspend fun readFirst(

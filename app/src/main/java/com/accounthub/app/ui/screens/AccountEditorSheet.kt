@@ -105,7 +105,9 @@ fun AccountEditorSheet(
     onChannelCode: (String, String) -> Unit = { _, _ -> },
     onChannelToken: (String, String) -> Unit = { _, _ -> },
     onChannelRegion: (String, String?) -> Unit = { _, _ -> },
+    onLoadChannelRegion: (String) -> Unit = {},
     onChannelCancel: (String) -> Unit = {},
+    onDiscardChannelDraft: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -193,9 +195,25 @@ fun AccountEditorSheet(
     // 订阅通道：未保存的草稿账号。登录必须先有账号 id，所以在点「开始登录」时先落一个草稿，
     // 用户最后按保存时复用同一个 id，不会重复建号。
     var draftAccount by remember(editingAccount?.id) { mutableStateOf<Account?>(null) }
+    var pendingChannelRegion by remember(editingAccount?.id) { mutableStateOf<String?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(editingAccount?.id) {
+        val editing = editingAccount ?: return@LaunchedEffect
+        if (Channel.of(editing.presetId) != null) {
+            onLoadChannelRegion(editing.id)
+        }
+    }
 
     fun resetFormForPresetSelection() {
+        draftAccount?.let { draft ->
+            if (draft.id !in channelSignedInIds) {
+                onDiscardChannelDraft(draft.id)
+            } else {
+                onChannelCancel(draft.id)
+            }
+        }
         draftAccount = null
+        pendingChannelRegion = null
         selectedPreset = null
         selectedAuthType = null
         showGuide = false
@@ -227,12 +245,25 @@ fun AccountEditorSheet(
         customUsername = ""
         validationError = null
     }
+
+    fun dismissAndCleanup() {
+        if (saving) return
+        val draft = draftAccount
+        if (!isEditing && draft != null) {
+            if (draft.id !in channelSignedInIds) {
+                onDiscardChannelDraft(draft.id)
+            } else {
+                onChannelCancel(draft.id)
+            }
+        }
+        onDismiss()
+    }
     val activeAccountId = editingAccount?.id ?: draftAccount?.id
 
     val isPresetPicker = !isEditing && selectedPreset == null
 
     ModalBottomSheet(
-        onDismissRequest = { if (!saving) onDismiss() },
+        onDismissRequest = ::dismissAndCleanup,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -336,6 +367,7 @@ fun AccountEditorSheet(
                 androidx.compose.foundation.lazy.LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
@@ -354,11 +386,13 @@ fun AccountEditorSheet(
                                     color = MaterialTheme.colorScheme.surfaceContainer,
                                 )
                                 .clickable {
+                                    val ch = Channel.of(preset.id)
                                     selectedPreset = preset
                                     selectedAuthType = preset.authType
                                     baseUrl = preset.baseUrl
                                     billingProbe = preset.probe
-                                    enabledRoutes = preset.routes
+                                    enabledRoutes = ch?.nativeRoutes ?: preset.routes
+                                    upstreamRoutes = ch?.nativeRoutes ?: emptySet()
                                     planTier = preset.tiers.firstOrNull().orEmpty()
                                 }
                                 .padding(12.dp),
@@ -488,10 +522,11 @@ fun AccountEditorSheet(
 
                 // 3.5 订阅通道登录（CLIProxyAPI 反代）
                 if (channel != null) {
+                    val effectiveChannelRegion = activeAccountId?.let { channelRegions[it] } ?: pendingChannelRegion
                     ChannelSignInSection(
                         channel = channel,
                         step = activeAccountId?.let { channelSignIn[it] },
-                        region = activeAccountId?.let { channelRegions[it] },
+                        region = effectiveChannelRegion,
                         signedIn = activeAccountId in channelSignedInIds,
                         onStart = {
                             // 登录要先有库里的账号（要写 token），所以没保存过就先把草稿落库；
@@ -509,12 +544,14 @@ fun AccountEditorSheet(
                                         title.trim().ifBlank { channel.displayName },
                                     ).copy(billingProbeType = BillingProbe.LOCAL)
                                         .also { draftAccount = it }
+                                    val initialCreds = pendingChannelRegion?.let { Credentials(channelRegion = it) }
                                     saving = true
                                     scope.launch {
-                                        onSaveAndVerify(draft, null).fold(
+                                        onSaveAndVerify(draft, initialCreds).fold(
                                             onSuccess = {
                                                 saving = false
                                                 validationError = null
+                                                pendingChannelRegion?.let { region -> onChannelRegion(draft.id, region) }
                                                 onChannelStart(draft.id)
                                             },
                                             onFailure = { err ->
@@ -528,7 +565,10 @@ fun AccountEditorSheet(
                         },
                         onSubmitCode = { raw -> activeAccountId?.let { onChannelCode(it, raw) } },
                         onSubmitToken = { raw -> activeAccountId?.let { onChannelToken(it, raw) } },
-                        onSetRegion = { region -> activeAccountId?.let { onChannelRegion(it, region) } },
+                        onSetRegion = { region ->
+                            pendingChannelRegion = region
+                            activeAccountId?.let { onChannelRegion(it, region) }
+                        },
                         onOpenUrl = onOpenUrl,
                         onCancel = { activeAccountId?.let(onChannelCancel) },
                     )
@@ -783,6 +823,7 @@ fun AccountEditorSheet(
                     }
                 }
                 // 4. Collapsible Advanced Options (Group, Note, API/Relay/Custom Probe)
+                val supportsRelay = isApiAccount || channel != null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -794,7 +835,11 @@ fun AccountEditorSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = if (isApiAccount) "高级选项（分组、备注、查额与反代）" else "高级选项（分组与备注）",
+                        text = when {
+                            isApiAccount -> "高级选项（分组、备注、查额与反代）"
+                            supportsRelay -> "高级选项（分组、备注与反代）"
+                            else -> "高级选项（分组与备注）"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -921,7 +966,12 @@ fun AccountEditorSheet(
                                     )
                                 }
                             }
+                        }
 
+                        if (supportsRelay) {
+                            if (!isApiAccount) {
+                                HorizontalDivider()
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1065,7 +1115,7 @@ fun AccountEditorSheet(
                 ) {
                     OutlinedButton(
                         enabled = !saving,
-                        onClick = { if (!saving) onDismiss() },
+                        onClick = ::dismissAndCleanup,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
@@ -1155,7 +1205,7 @@ fun AccountEditorSheet(
 
                             val cleanedPassword = sanitizeAppPassword(password).ifBlank { null }
                             val cleanedTotp = extractTotpSecret(totpSecret).ifBlank { null }
-                            val scopedTotp = cleanedTotp.takeIf { activeAuthType == AuthType.WEB_TOTP }
+                            val scopedTotp = cleanedTotp.takeIf { activeAuthType == AuthType.WEB_TOTP && channel == null }
                             if (scopedTotp != null &&
                                 runCatching {
                                     com.accounthub.app.domain.adapter.TotpGenerator.generate(scopedTotp, 0L)
@@ -1206,8 +1256,7 @@ fun AccountEditorSheet(
                                 activeCategory == Category.EMAIL && (
                                     !isEditing ||
                                         (trimmedTitle.isNotEmpty() && trimmedTitle != editingAccount?.title && '@' in trimmedTitle) ||
-                                        password.isNotBlank() ||
-                                        oauthClientId.isNotBlank()
+                                        ('@' in resolvedTitle && (password.isNotBlank() || oauthClientId.isNotBlank()))
                                     ) -> resolvedTitle
                                 else -> null
                             }

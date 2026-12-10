@@ -384,13 +384,16 @@ private fun AccountCard(
         account.billingProbeType == BillingProbe.LOCAL ||
             !preset?.quotas.isNullOrEmpty()
         )
-    val needsCredentials = !hasCredentials &&
-        account.authType in setOf(
-            AuthType.API_KEY,
-            AuthType.AUTO_DETECT,
-            AuthType.CUSTOM_API,
-            AuthType.IMAP_APP_PASSWORD,
-            AuthType.OAUTH2,
+    val isChannelAccount = com.accounthub.app.domain.channel.Channel.of(account.presetId) != null
+    val needsCredentials = !hasCredentials && (
+        isChannelAccount ||
+            account.authType in setOf(
+                AuthType.API_KEY,
+                AuthType.AUTO_DETECT,
+                AuthType.CUSTOM_API,
+                AuthType.IMAP_APP_PASSWORD,
+                AuthType.OAUTH2,
+            )
         )
     val emailProtocolReady = isEmailAccount && hasCredentials && preset?.mail != null
 
@@ -751,7 +754,7 @@ private fun AccountCard(
                     modifier = Modifier.heightIn(min = 48.dp),
                 )
             }
-            if (account.authType == AuthType.WEB_TOTP && hasCredentials) {
+            if (account.authType == AuthType.WEB_TOTP && hasCredentials && !isChannelAccount) {
                 AssistChip(
                     onClick = onOpenTotp,
                     label = { Text("验证码") },

@@ -202,10 +202,35 @@ private fun Account.toEntity(credentialsJson: String) = AccountEntity(
     customBillingProbe?.let { appJson.encodeToString(it) },
 )
 
+private inline fun <reified T> decodeOrDefault(raw: String, fallback: T): T =
+    runCatching { appJson.decodeFromString<T>(raw) }.getOrDefault(fallback)
+
 private fun AccountEntity.toDomain() = Account(
-    id, presetId, title, Category.valueOf(category), AuthType.valueOf(authType), baseUrl,
-    planTier, expiryDateEpochMs, customNote, customGroup, popularityRank, lastCheckedAt, relayEnabled,
-    appJson.decodeFromString(poolIdsJson), appJson.decodeFromString(enabledRoutesJson), appJson.decodeFromString(modelAliasesJson),
-    BillingProbe.valueOf(billingProbeType), concurrencyLimit, http400TriggersCooldown, requestType, appJson.decodeFromString(quotasJson), appJson.decodeFromString(upstreamRoutesJson),
-    customBillingProbeJson?.let { appJson.decodeFromString<CustomBillingProbe>(it) },
+    id = id,
+    presetId = presetId,
+    title = title,
+    category = Category.entries.firstOrNull { it.name == category } ?: Category.API,
+    authType = AuthType.entries.firstOrNull { it.name == authType } ?: AuthType.API_KEY,
+    baseUrl = baseUrl,
+    planTier = planTier,
+    expiryDateEpochMs = expiryDateEpochMs,
+    customNote = customNote,
+    customGroup = customGroup,
+    popularityRank = popularityRank,
+    lastCheckedAt = lastCheckedAt,
+    relayEnabled = relayEnabled,
+    poolIds = decodeOrDefault(poolIdsJson, setOf("default")).filter(String::isNotBlank).toSet().ifEmpty { setOf("default") },
+    enabledRoutes = decodeOrDefault(enabledRoutesJson, emptySet()),
+    modelAliases = decodeOrDefault<Map<String, String>>(modelAliasesJson, emptyMap())
+        .filterKeys(String::isNotBlank)
+        .filterValues(String::isNotBlank),
+    billingProbeType = BillingProbe.entries.firstOrNull { it.name == billingProbeType } ?: BillingProbe.LOCAL,
+    concurrencyLimit = concurrencyLimit.coerceAtLeast(1),
+    http400TriggersCooldown = http400TriggersCooldown,
+    requestType = requestType.takeIf { it in setOf("standard", "agent") } ?: "standard",
+    quotas = decodeOrDefault(quotasJson, emptyList()),
+    upstreamRoutes = decodeOrDefault(upstreamRoutesJson, emptySet()),
+    customBillingProbe = customBillingProbeJson?.let { raw ->
+        runCatching { appJson.decodeFromString<CustomBillingProbe>(raw) }.getOrNull()
+    },
 )

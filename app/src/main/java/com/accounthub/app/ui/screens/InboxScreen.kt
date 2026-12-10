@@ -954,6 +954,7 @@ private fun MailDetailSheet(
                             MobileMailHtmlView(
                                 detailKey = "${accountId}_${detail.uid}",
                                 rawHtml = html,
+                                plainFallback = detail.plainText,
                                 showRemoteImages = showRemoteImages,
                                 darkReadMode = darkReadMode,
                                 onOpenUrl = onOpenUrl,
@@ -961,10 +962,16 @@ private fun MailDetailSheet(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            val plainBody = detail.plainText.ifBlank { "（该邮件无正文内容）" }
+                            val rawPlain = detail.plainText.ifBlank { "（该邮件无正文内容）" }
+                            val truncated = rawPlain.length > MAX_DISPLAY_PLAIN_CHARS
+                            val displayPlain = if (truncated) {
+                                rawPlain.take(MAX_DISPLAY_PLAIN_CHARS) + "\n\n…（正文过长，已截断显示；可通过下方「复制正文」获取内容）"
+                            } else {
+                                rawPlain
+                            }
                             val primaryColor = MaterialTheme.colorScheme.primary
-                            val annotated = remember(plainBody, primaryColor) {
-                                buildLinkifiedText(plainBody, primaryColor, onOpenUrl)
+                            val annotated = remember(displayPlain, primaryColor) {
+                                buildLinkifiedText(displayPlain, primaryColor, onOpenUrl)
                             }
                             SelectionContainer {
                                 Text(
@@ -1037,17 +1044,46 @@ private fun MailDetailSheet(
     }
 }
 
+private const val MAX_LINKIFY_CHARS = 40_000
+private const val MAX_DISPLAY_PLAIN_CHARS = 200_000
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 private fun MobileMailHtmlView(
     detailKey: String,
     rawHtml: String,
+    plainFallback: String,
     showRemoteImages: Boolean,
     darkReadMode: Boolean,
     onOpenUrl: (String) -> Unit,
     onMailto: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var webViewUnavailable by remember(detailKey) { mutableStateOf(false) }
+    if (webViewUnavailable) {
+        val fallbackBody = plainFallback.ifBlank { "系统 WebView 组件当前不可用，无法渲染 HTML 正文。" }
+        Column(
+            modifier = modifier
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "系统 WebView 当前不可用，已切换为纯文本安全阅读模式。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            SelectionContainer {
+                Text(
+                    text = fallbackBody.take(MAX_DISPLAY_PLAIN_CHARS),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        return
+    }
+
     val bgHex = if (darkReadMode) "#16181C" else "#FFFFFF"
     val textColorHex = if (darkReadMode) "#E4E6EB" else "#1A1C1E"
     val linkColorHex = if (darkReadMode) "#8AB4F8" else "#0B57D0"
@@ -1073,79 +1109,86 @@ private fun MobileMailHtmlView(
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            WebView(context).apply {
-                setBackgroundColor(canvasColorInt)
-                settings.apply {
-                    javaScriptEnabled = false
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    domStorageEnabled = false
-                    cacheMode = WebSettings.LOAD_NO_CACHE
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    builtInZoomControls = true
-                    displayZoomControls = false
-                    loadsImagesAutomatically = true
-                    blockNetworkImage = !showRemoteImages
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        isAlgorithmicDarkeningAllowed = darkReadMode
-                    }
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        if (request?.isForMainFrame == true && request.hasGesture()) {
-                            val url = request.url?.toString().orEmpty()
-                            handleMailLink(url, openUrlRef.get(), mailtoRef.get())
+            runCatching {
+                WebView(context).apply {
+                    setBackgroundColor(canvasColorInt)
+                    settings.apply {
+                        javaScriptEnabled = false
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        domStorageEnabled = false
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        builtInZoomControls = true
+                        displayZoomControls = false
+                        loadsImagesAutomatically = true
+                        blockNetworkImage = !showRemoteImages
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            isAlgorithmicDarkeningAllowed = darkReadMode
                         }
-                        return true
                     }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            if (request?.isForMainFrame == true && request.hasGesture()) {
+                                val url = request.url?.toString().orEmpty()
+                                handleMailLink(url, openUrlRef.get(), mailtoRef.get())
+                            }
+                            return true
+                        }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+                        @Deprecated("Deprecated in Java")
+                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
 
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): WebResourceResponse? {
-                        val url = request?.url?.toString()
-                        return if (isAllowedMailSubresource(url, allowRemoteRef.get())) {
-                            null
-                        } else {
-                            WebResourceResponse(
-                                "text/plain",
-                                "utf-8",
-                                403,
-                                "Blocked",
-                                emptyMap(),
-                                ByteArrayInputStream(ByteArray(0)),
-                            )
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                            val url = request?.url?.toString()
+                            return if (isAllowedMailSubresource(url, allowRemoteRef.get())) {
+                                null
+                            } else {
+                                WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Blocked",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0)),
+                                )
+                            }
                         }
                     }
-                }
-                var downY = 0f
-                setOnTouchListener { v, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            downY = event.y
-                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                    var downY = 0f
+                    setOnTouchListener { v, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                downY = event.y
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                val pullingDownAtTop = (event.y - downY) > 0f && !v.canScrollVertically(-1)
+                                val disallow = event.pointerCount > 1 || !pullingDownAtTop
+                                v.parent?.requestDisallowInterceptTouchEvent(disallow)
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                            }
                         }
-                        MotionEvent.ACTION_MOVE -> {
-                            val pullingDownAtTop = (event.y - downY) > 0f && !v.canScrollVertically(-1)
-                            val disallow = event.pointerCount > 1 || !pullingDownAtTop
-                            v.parent?.requestDisallowInterceptTouchEvent(disallow)
-                        }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            v.parent?.requestDisallowInterceptTouchEvent(false)
-                        }
+                        false
                     }
-                    false
+                    loadDataWithBaseURL(null, wrappedHtml, "text/html", "UTF-8", null)
+                    tag = listOf(detailKey, wrappedHtml.hashCode(), wrappedHtml.length, showRemoteImages, darkReadMode)
                 }
-                loadDataWithBaseURL(null, wrappedHtml, "text/html", "UTF-8", null)
-                tag = listOf(detailKey, wrappedHtml.hashCode(), wrappedHtml.length, showRemoteImages, darkReadMode)
+            }.getOrElse {
+                android.view.View(context).apply {
+                    post { webViewUnavailable = true }
+                }
             }
         },
-        update = { webView ->
+        update = { view ->
+            val webView = view as? WebView ?: return@AndroidView
             allowRemoteRef.set(showRemoteImages)
             openUrlRef.set(onOpenUrl)
             mailtoRef.set(onMailto)
@@ -1160,12 +1203,17 @@ private fun MobileMailHtmlView(
                 webView.tag = currentTag
             }
         },
-        onRelease = { webView ->
-            webView.stopLoading()
-            webView.loadUrl("about:blank")
-            webView.clearHistory()
-            webView.removeAllViews()
-            webView.destroy()
+        onRelease = { view ->
+            val webView = view as? WebView ?: return@AndroidView
+            runCatching {
+                webView.setOnTouchListener(null)
+                webView.webViewClient = WebViewClient()
+                webView.stopLoading()
+                webView.loadUrl("about:blank")
+                webView.clearHistory()
+                webView.removeAllViews()
+                webView.destroy()
+            }
         },
     )
 }
@@ -1300,6 +1348,36 @@ private fun buildLinkifiedText(
     linkColor: Color,
     onOpenUrl: (String) -> Unit,
 ) = buildAnnotatedString {
+    if (text.length > MAX_LINKIFY_CHARS) {
+        val head = text.substring(0, MAX_LINKIFY_CHARS)
+        var cursor = 0
+        PLAIN_URL_REGEX.findAll(head).forEach { match ->
+            if (match.range.first > cursor) {
+                append(head.substring(cursor, match.range.first))
+            }
+            val url = match.value.trimEnd('.', ',', ';', ')', ']')
+            withLink(
+                LinkAnnotation.Url(
+                    url = url,
+                    styles = TextLinkStyles(
+                        style = SpanStyle(
+                            color = linkColor,
+                            textDecoration = TextDecoration.Underline,
+                        ),
+                    ),
+                    linkInteractionListener = { onOpenUrl(url) },
+                ),
+            ) {
+                append(url)
+            }
+            cursor = match.range.first + url.length
+        }
+        if (cursor < head.length) {
+            append(head.substring(cursor))
+        }
+        append(text.substring(MAX_LINKIFY_CHARS))
+        return@buildAnnotatedString
+    }
     var cursor = 0
     PLAIN_URL_REGEX.findAll(text).forEach { match ->
         if (match.range.first > cursor) {
@@ -1414,7 +1492,7 @@ private fun ComposeMailDialog(
             Button(
                 enabled = !sending && recipientsText.isNotBlank(),
                 onClick = {
-                    val recipients = recipientsText.split(',', ';')
+                    val recipients = recipientsText.split(',', ';', '，', '；', '、')
                         .map(String::trim)
                         .filter(String::isNotEmpty)
                     if (recipients.isEmpty()) {

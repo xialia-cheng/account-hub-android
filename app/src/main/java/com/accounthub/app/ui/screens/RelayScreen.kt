@@ -90,6 +90,7 @@ fun RelayScreen(
     onReadPoolStatus: () -> Map<String, com.accounthub.app.gateway.AccountScheduler.AccountRuntimeStatus>,
     onClearCooldown: (String?) -> Unit,
     onCopyText: (String, String, Boolean) -> Unit,
+    onNotify: (String) -> Unit,
     onSaveConfigFile: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -134,12 +135,17 @@ fun RelayScreen(
         defaultPoolAccounts.forEach { acc ->
             if (acc.modelAliases.isNotEmpty()) {
                 acc.modelAliases.forEach { (alias, real) ->
-                    collected.putIfAbsent(alias, "$alias ($real)")
+                    if (alias.isNotBlank()) {
+                        collected.putIfAbsent(alias, "$alias ($real)")
+                    }
                 }
             } else {
-                state.quotaResults[acc.id]?.modelIds.orEmpty().take(5).forEach { id ->
-                    collected.putIfAbsent(id, id)
-                }
+                state.quotaResults[acc.id]?.modelIds.orEmpty()
+                    .filter(String::isNotBlank)
+                    .take(5)
+                    .forEach { id ->
+                        collected.putIfAbsent(id, id)
+                    }
             }
         }
         if (collected.isEmpty()) {
@@ -149,7 +155,8 @@ fun RelayScreen(
         }
     }
 
-    val effectivePort = runningPort ?: portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: state.savedRelayPort
+    val effectivePort = (runningPort ?: portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: state.savedRelayPort)
+        .coerceIn(1024, 65535)
     val exported = remember(selectedTarget, effectivePort, exportModels) {
         ConfigExporter.export(selectedTarget, effectivePort, exportModels)
     }
@@ -299,8 +306,11 @@ fun RelayScreen(
                     Button(
                         onClick = {
                             scope.launch {
-                                val token = onReadRelayToken()
-                                onCopyText("POCKET_RELAY_TOKEN", token, true)
+                                com.accounthub.app.util.runSuspendCatching { onReadRelayToken() }
+                                    .onSuccess { token -> onCopyText("POCKET_RELAY_TOKEN", token, true) }
+                                    .onFailure { err ->
+                                        onNotify("读取本地网关令牌失败：${err.message ?: "Keystore 异常"}")
+                                    }
                             }
                         },
                         contentPadding = compactButtonPadding,
