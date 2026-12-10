@@ -142,6 +142,7 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     private val channelSignInJobs = mutableMapOf<String, Job>()
     private var mailDetailJob: Job? = null
     private var updateJob: Job? = null
+    private val updateGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val loopbackHttp = app.httpClient.newBuilder()
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -219,8 +220,6 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         }
         checkForUpdates(silent = true)
     }
-
-    private val updateGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun setGithubUpdateToken(raw: String) {
         operation("无法保存 GitHub Token") {
