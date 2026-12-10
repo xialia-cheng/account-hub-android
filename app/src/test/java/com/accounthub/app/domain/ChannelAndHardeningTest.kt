@@ -151,6 +151,8 @@ class ChannelAndHardeningTest {
             put("body", JsonPrimitive(inner))
         }.toString()
         assertEquals(listOf(inner), qoder.decode(SseFrameLike(null, envelope)))
+        assertEquals(listOf("[DONE]"), qoder.decode(SseFrameLike(null, "[DONE]")))
+        assertEquals(listOf(inner), qoder.decode(SseFrameLike(null, """{"statusCodeValue":200,"body":$inner}""")))
     }
 
     @Test
@@ -267,6 +269,43 @@ class ChannelAndHardeningTest {
                         assertEquals(200, resp.code)
                         assertTrue(resp.body!!.string().contains("recovered"))
                         assertFalse(resp.body == null)
+                    }
+
+                    val rejected = """{"statusCodeValue":403,"body":{"message":"private upstream details"}}"""
+                    val streamRequest = qoderReq.newBuilder()
+                        .post(
+                            """{"model":"qoder-fast","messages":[{"role":"user","content":"hi"}],"stream":true}"""
+                                .toRequestBody("application/json".toMediaType()),
+                        )
+                        .build()
+                    qoderServer.enqueue(
+                        MockResponse()
+                            .addHeader("Content-Type", "text/event-stream")
+                            .setBody("data: $env1\n\ndata: $env2\n\ndata: [DONE]\n\ndata: $rejected\n\n"),
+                    )
+                    client.newCall(streamRequest).execute().use { resp ->
+                        assertEquals(200, resp.code)
+                        val events = resp.body!!.string()
+                        assertTrue(events.contains("data: [DONE]"))
+                        assertFalse(events.contains("Qoder 拒绝访问"))
+                    }
+                    qoderServer.enqueue(
+                        MockResponse().addHeader("Content-Type", "text/event-stream")
+                            .setBody("""data: {"statusCodeValue":400}""" + "\n\n"),
+                    )
+                    client.newCall(qoderReq).execute().use { resp ->
+                        assertEquals(400, resp.code)
+                        assertTrue(resp.body!!.string().contains("请核对所选模型"))
+                    }
+                    qoderServer.enqueue(
+                        MockResponse().addHeader("Content-Type", "text/event-stream")
+                            .setBody("data: $rejected\n\n"),
+                    )
+                    client.newCall(streamRequest).execute().use { resp ->
+                        assertEquals(403, resp.code)
+                        val error = resp.body!!.string()
+                        assertTrue(error.contains("Qoder 拒绝访问"))
+                        assertFalse(error.contains("private upstream details"))
                     }
                 } finally {
                     relay.stop()

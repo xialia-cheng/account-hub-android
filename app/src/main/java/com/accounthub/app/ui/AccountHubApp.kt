@@ -306,7 +306,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
                         id = "act_guide",
-                        label = "查看 6 类导入教程",
+                        label = "查看教程与错误提示",
                         icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
                         onClick = { showAllGuidesDialog = true },
                     ),
@@ -433,7 +433,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 ),
                 com.accounthub.app.ui.components.TopMenuEntry(
                     id = "settings_guide",
-                    label = "查看 6 类导入教程",
+                    label = "查看教程与错误提示",
                     icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
                     dividerBefore = true,
                     onClick = { showAllGuidesDialog = true },
@@ -647,16 +647,11 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 }
                             },
                             onOpenUrl = ::openConsole,
+                            onOpenTutorial = { showAllGuidesDialog = true },
                         )
                     }
                 }
             }
-        }
-
-        if (showAllGuidesDialog) {
-            com.accounthub.app.ui.screens.AllImportGuidesDialog(
-                onDismiss = { showAllGuidesDialog = false },
-            )
         }
 
         if (showMailboxImport) {
@@ -701,6 +696,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 onAutoProbe = { id -> hub.probe(id, discoverModels = true) },
                 onDiscoverApiModels = hub::discoverApiModels,
                 onOpenUrl = ::openConsole,
+                onOpenTutorial = { showAllGuidesDialog = true },
+                onCopyText = { label, value -> copyToClipboard(label, value) },
                 channelSignIn = state.channelSignIn,
                 channelSignedInIds = state.credentialPresence.filterValues { it }.keys,
                 channelRegions = state.channelRegions,
@@ -718,6 +715,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     showEditor = false
                     editingAccount = null
                 },
+            )
+        }
+
+        if (showAllGuidesDialog) {
+            com.accounthub.app.ui.screens.AllImportGuidesDialog(
+                onCopyText = { label, value -> copyToClipboard(label, value) },
+                onOpenUrl = ::openConsole,
+                onDismiss = { showAllGuidesDialog = false },
             )
         }
 

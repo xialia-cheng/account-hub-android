@@ -19,6 +19,10 @@ data class ImportGuide(
     val tips: String? = null,
 )
 
+internal fun ImportGuide.asText(): String =
+    (listOf(title, summary) + steps.mapIndexed { index, step -> "${index + 1}. $step" } + listOfNotNull(tips, actionUrl))
+        .joinToString("\n")
+
 fun sanitizeAppPassword(raw: String): String =
     raw.filterNot(Char::isWhitespace)
 
@@ -261,7 +265,26 @@ fun guideForExportTarget(target: ExportTarget): ImportGuide = when (target) {
 
 fun allImportGuideSections(): List<ImportGuide> = listOf(
     ImportGuide(
-        title = "1. 邮箱 · 应用专用密码 / 授权码（免谷歌云）",
+        title = "手机上从哪里开始",
+        summary = "先按用途选账号，再决定是否开放给第三方应用。",
+        steps = listOf(
+            "收邮件：打开「收件箱」，点「批量导入邮箱」或手动添加账号，再按服务商完成授权。",
+            "使用模型：在「账号池」添加平台。用订阅时展开「订阅通道」；有官方 API Key 时选 API 平台或自定义 API。",
+            "给第三方应用用：先验证通道或读取模型，再启动「反代网关」。按「第三方应用接入」配置本机地址。",
+        ),
+    ),
+    ImportGuide(
+        title = "批量导入邮箱",
+        summary = "支持一行一个地址，也支持 Outlook / Hotmail 四段格式。",
+        steps = listOf(
+            "在「收件箱 → 批量导入邮箱」粘贴列表，点「识别并预览」。空行忽略，重复账号和格式错误会逐行标出。",
+            "Outlook / Hotmail 四段格式为 邮箱----密码列----Client ID----刷新令牌。密码列会被忽略，令牌要与 Client ID 匹配。",
+            "点「确认导入」。仅填地址的账号可先保存，再从导入结果选择「配置授权」。四段账号通过 Microsoft 验证后会尝试收件。",
+            "失败的行可单独「重试」，或者选择「只添加地址」后重新授权。未知域名请用「手动添加」选择服务商。",
+        ),
+    ),
+    ImportGuide(
+        title = "邮箱授权码",
         summary = "适用于 Gmail、QQ/Foxmail、网易 163/126/企业邮、阿里/腾讯企业邮、189、新浪、iCloud、Yahoo。",
         steps = listOf(
             "Gmail：开启两步验证 → 访问 myaccount.google.com/apppasswords 生成 16 位应用专用密码。",
@@ -271,7 +294,7 @@ fun allImportGuideSections(): List<ImportGuide> = listOf(
         ),
     ),
     ImportGuide(
-        title = "2. 邮箱 · OAuth 2.0（PKCE）",
+        title = "邮箱 OAuth 授权",
         summary = "适用于 Outlook / Microsoft 365 及可选自建 Google Cloud 的 Gmail。",
         steps = listOf(
             "在 Microsoft Entra ID 或 Google Cloud 注册移动/桌面公开客户端。",
@@ -280,7 +303,7 @@ fun allImportGuideSections(): List<ImportGuide> = listOf(
         ),
     ),
     ImportGuide(
-        title = "3. 网页会员 + 2FA TOTP 台账",
+        title = "网页会员与 2FA",
         summary = "适用于 Google Antigravity、ChatGPT/Codex、Claude/Claude Code、TRAE、Qoder、Kiro、Cursor、Proton Mail 等。",
         steps = listOf(
             "选择平台并填账号标识 + 订阅等级芯片，无需填写 API 参数。",
@@ -289,16 +312,17 @@ fun allImportGuideSections(): List<ImportGuide> = listOf(
         ),
     ),
     ImportGuide(
-        title = "4. 官方 API Key（DeepSeek / OpenAI / Gemini / NanoGPT / 硅基流动等）",
+        title = "官方 API Key 与模型列表",
         summary = "已内置 40+ 官方 HTTPS Base URL 与实时查额适配。",
         steps = listOf(
             "选择平台预设 → 填写账号名与官方 API Key（自动识别密钥前缀特征）。",
-            "保持「保存后自动探测余额与协议」开启，保存即刻获取余额、模型列表或额度窗口。",
+            "点击「读取模型」，选中模型或手填上游模型 ID，然后保存。支持的模型由服务商返回。",
+            "按需开启「保存后自动探测余额与协议」。探测结果因平台而异，可返回余额、模型列表或额度窗口。",
             "有货币余额的账号可在卡片点「余额折算」按 Models.dev 公开费率估算可用 Token。",
         ),
     ),
     ImportGuide(
-        title = "5. 中转站自动探测与自定义 JSON Pointer 查额",
+        title = "自定义 HTTPS 上游与查额",
         summary = "适用于 One API、New API、Veloera、LiteLLM Proxy 及任意自建 HTTPS 网关。",
         steps = listOf(
             "填入 HTTPS Base URL（如 https://你的域名/v1）与 API Key，自动探测模型、协议与账单接口。",
@@ -307,28 +331,35 @@ fun allImportGuideSections(): List<ImportGuide> = listOf(
         ),
     ),
     ImportGuide(
-        title = "6. Pocket Relay 外部客户端导入",
-        summary = "将本机 127.0.0.1:18765 网关接入 WorkBuddy、CodeBuddy、OpenCode、Claude Code。",
+        title = "订阅登录、读取模型与验证",
+        summary = "从平台选择的「订阅通道」分组进入。",
         steps = listOf(
-            "在账号编辑「高级选项」开启「加入本地反代网关」并配置模型别名（alias=real-model）。",
-            "在「反代网关」页启动网关并点「本地自检」确认 /health 与 /v1/models 返回 200。",
-            "复制 POCKET_RELAY_TOKEN 设为环境变量，再点「保存文件」导出对应客户端配置。",
+            "填写账号名称，按通道指引完成浏览器授权、设备码授权或填写供应商正式签发的凭证。如果有区域设置，按账号所属区域选择。",
+            "点「读取模型」。若通道未提供可读取的列表，可填供应商确认可用的模型 ID 并点「使用」。",
+            "点「验证调用」。开启「加入本地反代网关」并保存；在「模型别名」可填写 alias=real-model，左侧供第三方应用填写。",
+            "验证失败时复制错误提示，到「错误提示」找对应处理方法。登录已过期时须重新授权。",
         ),
     ),
-)
+    ImportGuide(
+        title = "第三方应用接入",
+        summary = "通过同一部手机上的 OpenAI 兼容接口使用已接入的模型。",
+        steps = listOf(
+            "在账号编辑的「高级选项」开启「加入本地反代网关」，入站协议选「Chat」（Chat Completions），保存模型及别名。",
+            "在「反代网关」打开服务，点「本地自检」。确认 /health 和 /v1/models 都通过检查，模型列表包含要用的别名。",
+            "在第三方应用添加 OpenAI 兼容供应商。Base URL 填 http://127.0.0.1:18765/v1；如果改过网关端口，填实际端口。",
+            "API Key 填「反代网关 → 复制令牌」取得的本地令牌。模型填 /v1/models 里的 ID，再发一条简短消息。",
+            "请求失败时，在「反代网关 → 最近转发日志」查看模型与状态码。127.0.0.1 只指向运行应用的这部手机。",
+        ),
+    ),
+) + Channel.entries.map(::channelGuide)
 
-/**
- * 订阅通道的导入说明。
- *
- * 每个通道的「token 从哪来」不一样，这里逐条写清楚，因为用户拿不到官方文档
- * （这些 OAuth 客户端标识本来就是未公开的）。
- */
+/** 订阅通道的操作步骤。 */
 fun channelGuide(channel: Channel): ImportGuide = when (channel) {
     Channel.CODEX -> ImportGuide(
         title = "ChatGPT / Codex 订阅直连",
-        summary = "复用 Codex 官方 CLI 的 OAuth 客户端标识，用你的 ChatGPT 订阅额度走 /responses。",
+        summary = "使用自己的 ChatGPT 账号，按 App 提示完成浏览器授权。",
         steps = listOf(
-            "先保存账号，然后点「开始登录」。",
+            "填写账号名称，然后点「开始登录」。",
             "点「打开授权页」，用你的 ChatGPT 账号登录并同意授权。",
             "浏览器最后会跳到 http://localhost:1455/auth/callback?code=... 这个页面打不开是正常的。",
             "把地址栏里整条地址复制，粘回「完整回调地址」框，点「完成」。",
@@ -342,10 +373,10 @@ fun channelGuide(channel: Channel): ImportGuide = when (channel) {
         title = "GitHub Copilot 订阅直连",
         summary = "走 GitHub 官方 device flow，再用 GitHub token 换 Copilot 短期会话 token。",
         steps = listOf(
-            "先保存账号，然后点「开始登录」，界面会显示一个 8 位代码。",
+            "填写账号名称，然后点「开始登录」，界面会显示一个 8 位代码。",
             "点「打开授权页」跳到 github.com/login/device，输入那个代码。",
             "在 GitHub 页面点 Authorize，App 会自动轮询并完成登录。",
-            "GitHub token 长期有效，Copilot 会话 token 到期会自动用前者重新换。",
+            "Copilot 会话到期时，App 会尝试刷新。授权被撤销时需要重新登录。",
         ),
         actionLabel = "打开 GitHub 授权页",
         actionUrl = "https://github.com/login/device",
@@ -354,69 +385,119 @@ fun channelGuide(channel: Channel): ImportGuide = when (channel) {
 
     Channel.KIMI -> ImportGuide(
         title = "Kimi Code 订阅直连",
-        summary = "复用 Kimi Code CLI 的设备码流程，按官方客户端形态带 X-Msh-* 设备指纹。",
+        summary = "浏览器完成设备码授权后，回到 App 等待登录结果。",
         steps = listOf(
-            "先保存账号，然后点「开始登录」，界面会显示一个用户码。",
+            "填写账号名称，然后点「开始登录」，界面会显示一个用户码。",
             "点「打开授权页」，在 Kimi 页面输入该用户码并确认。",
             "App 自动轮询，授权成功后直接可用。",
         ),
         actionLabel = "打开 Kimi 授权页",
         actionUrl = "https://auth.kimi.com/",
-        tips = "X-Msh-Device-Id / Device-Name / Device-Model 按账号稳定派生，同一账号永远是同一台「设备」，不要手动改。",
+        tips = "授权完成后回到账号页设置模型，点「验证调用」。",
     )
 
     Channel.GROK -> ImportGuide(
         title = "Grok (xAI) 订阅直连",
-        summary = "复用 grok-shell（xAI 官方 CLI）的 OAuth 与版本头，走 cli-chat-proxy。",
+        summary = "用自己的 xAI 账号完成设备码授权。",
         steps = listOf(
-            "先保存账号，然后点「开始登录」。",
-            "点「打开授权页」，用 X / xAI 账号登录授权。",
-            "浏览器跳到 localhost 回调页打不开是正常的，把整条地址复制粘回来。",
+            "填写账号名称，点「开始登录」，记下 App 显示的用户码。",
+            "点「打开授权页」，登录 xAI，按浏览器提示输入用户码并授权。",
+            "回到 App 等待验证，设置模型后点「验证调用」。",
         ),
         actionLabel = "打开 xAI",
         actionUrl = "https://grok.com/",
-        tips = "上游会检查 x-grok-client-version，低于 1.0.13 直接返回 HTTP 426；这里已固定为 1.0.13。",
+        tips = "HTTP 426 表示服务端要求更新客户端。可检查账号中枢是否有新版。",
     )
 
     Channel.WORKBUDDY -> ImportGuide(
-        title = "WorkBuddy 订阅直连",
-        summary = "腾讯 WorkBuddy 桌面端没有公开 OAuth 客户端，只能从官方客户端取出 token 粘贴。",
+        title = "WorkBuddy 订阅",
+        summary = "此通道使用服务商授权的凭证，账号区域要与凭证一致。",
         steps = listOf(
-            "在电脑上打开 WorkBuddy 桌面端并登录。",
-            "用抓包工具（如 mitmproxy / Charles）抓一次任意对话请求，从请求头里复制 Authorization 后面的 token（去掉 Bearer 前缀）。",
-            "先在这里保存账号、选好区域（国内区 / 国际区），再点「开始登录」，把 token 粘进去。",
-            "点「保存并验证」，通过了才算接入成功。",
+            "保存账号并选择所属区域，再点「开始登录」。",
+            "若服务商为你的账号提供了允许接入的凭证，按提示填写并点「保存并验证」。",
+            "只有官方 API Key 时，改选服务商的 API 入口或「自定义 API」，填写服务商提供的 HTTPS 地址。",
         ),
         actionLabel = "打开 WorkBuddy 官网",
         actionUrl = "https://www.codebuddy.cn/",
-        tips = "国内区用 copilot.tencent.com，国际区用 www.workbuddy.ai，两边的 token 不通用，区域选错会一直 403。",
     )
-
     Channel.TRAE -> ImportGuide(
-        title = "TRAE 订阅直连",
-        summary = "TRAE 用 Cloud-IDE-JWT 认证，token 需从官方客户端取出。",
+        title = "TRAE 订阅",
+        summary = "此通道需要服务商授权的通道凭证。",
         steps = listOf(
-            "在电脑上打开 TRAE 并登录。",
-            "抓一次对话请求，复制请求头 x-ide-token 的值（Authorization 里 Cloud-IDE-JWT 后面那串是同一个）。",
-            "先保存账号并选好区域，再点「开始登录」把 token 粘进去。",
-            "点「保存并验证」确认可用。",
+            "保存账号，选择实际所属区域。",
+            "点「开始登录」，填入服务商允许用于该接入方式的凭证，点「保存并验证」。",
+            "如果供应商提供的是标准 API 地址和 API Key，请选择「自定义 API」。",
         ),
         actionLabel = "打开 TRAE",
         actionUrl = "https://www.trae.ai/",
-        tips = "TRAE 的请求体不认 OpenAI 的 messages 形态，网关已自动转成 parts 数组；设备头 X-Device-Id 按账号稳定派生。",
     )
-
     Channel.QODER -> ImportGuide(
-        title = "Qoder 订阅直连",
-        summary = "Qoder 每个请求都带 COSY 签名（RSA 包裹会话密钥 + AES 加密身份 + MD5 签名），这里已全部复现。",
+        title = "Qoder 订阅",
+        summary = "在手机浏览器登录后回到 App，读取模型并验证调用。",
         steps = listOf(
-            "先保存账号并选好区域（国际区 / 国内区）。",
-            "点「开始登录」。打开手机浏览器授权页，完成授权后回到 App 等待验证。",
-            "如果拿不到设备码，也可以直接粘贴 access token（账号页 / 开发者工具里都能取）。",
-            "点「保存并验证」确认可用。",
+            "选择 Qoder，按账号所属区域选「默认区」或「国内区」。",
+            "点「开始登录 → 打开授权页」，在浏览器完成授权后返回 App 等待。",
+            "点「读取模型」，选模型或填入已知模型 ID，然后点「验证调用」。",
+            "如果看到 105 / Login expired，点「重新登录」并重新验证。若仍失败，复制完整错误、所选区域及模型 ID。",
         ),
         actionLabel = "打开 Qoder",
         actionUrl = "https://qoder.com/",
-        tips = "Qoder 的请求体要过一遍自定义 Base64 变体（Encode=1），页面看到的是编码后的内容属正常。cosy-* 头由网关按账号派生。",
     )
 }
+
+internal fun errorGuideSections(): List<ImportGuide> = listOf(
+    ImportGuide(
+        title = "订阅登录与授权",
+        summary = "105 / Login expired、授权超时、Access Token 缺失",
+        steps = listOf(
+            "105 / Login expired：Qoder 已拒绝当前凭证。用该账号所属区域重新授权，再点「验证调用」。",
+            "Access Token 缺失：网页登录后，App 还要拿到授权结果。回到原登录页面等待，设备码过期则重新发起。",
+            "OAuth 回调打不开：如果页面确实跳到了该通道提示的 localhost 回调地址，复制完整地址回 App 的回调输入框。",
+            "OAuth 拒绝、组织 SSO 或权限不足：确认用的是有权限的账号，并在服务商页面完成授权或组织审批。",
+            "403：检查账号区域、订阅权限和所选模型。426：检查 App 是否需要更新。",
+        ),
+    ),
+    ImportGuide(
+        title = "邮箱导入与收件",
+        summary = "格式不正确、重复、待授权、收件验证失败",
+        steps = listOf(
+            "邮箱地址或四段格式错误：每个邮箱独占一行，校对四个短横线、Client ID 和完整令牌，移除误粘贴的空白。",
+            "已存在：从收件箱里编辑已有邮箱。粘贴重复条目会跳过。",
+            "未识别服务商：用手动添加选择预设。Microsoft Client ID 缺失或格式错误：核对应用注册信息或只导入地址。",
+            "Microsoft 授权已失效、权限不足或 Client ID 不匹配：重新授权并检查 IMAP 权限。",
+            "已保存授权，收件验证失败：打开收件箱重试，并检查服务商的 IMAP 设置。应用密码账号要在邮箱设置开启 IMAP 并使用专用授权码。",
+        ),
+    ),
+    ImportGuide(
+        title = "模型列表与上游配置",
+        summary = "读不到模型、401 / 403 / 404、模型 ID 不匹配",
+        steps = listOf(
+            "此通道未提供模型列表、列表为空或格式不支持：填入服务商确认可用的真实模型 ID，选「使用」再保存。",
+            "读取模型返回 401 或 403：检查该账号的 API Key 或订阅登录、所属区域及模型权限。",
+            "上游返回 404：核对上游 HTTPS 地址的路径，以及该服务是否提供模型列表。第三方应用连接本地网关时使用本机 HTTP 地址。",
+            "第三方应用找不到模型：在「反代网关」做本地自检，使用实际列出的模型 ID。配置了别名时，第三方应用填左侧别名。",
+        ),
+    ),
+    ImportGuide(
+        title = "反代网关与 HTTP 状态",
+        summary = "连不上网关、400 / 401 / 403 / 404 / 413 / 422 / 429 / 5xx",
+        steps = listOf(
+            "连接被拒绝或超时：先打开「反代网关」并做本地自检。确认第三方应用与网关在同一部手机，检查实际端口。长时间后台使用时检查系统后台限制。",
+            "400：检查请求格式、模型 ID 和入站协议。413：缩短对话、减少附件或请求体。422：当前协议无法转换该请求，换用上游支持的入站方式。",
+            "401 / Invalid local gateway token：重新复制本地网关令牌填到第三方应用。上游认证失败：回账号页重新登录或更新上游 API Key。",
+            "403 / 404：检查上游权限、模型，以及本地地址是否误写成完整的聊天接口路径。",
+            "429：检查上游额度与并发限制，等限流结束后重试。日志 499：第三方应用取消或断开了请求。",
+            "502 / 503 / 504：查看最近转发日志。502 常见于上游连接或响应异常；503 先检查是否有已启用的账号匹配模型、协议和调度池；504 先检查上游网络或超时。",
+            "Account credentials could not be decrypted：打开对应账号重新授权或更新凭证。若仍提示无法读取已有加密凭证，复制报错以便排查。",
+        ),
+    ),
+    ImportGuide(
+        title = "查额、2FA 与上报问题",
+        summary = "账单字段不匹配、动态验证码错误、需要排查日志",
+        steps = listOf(
+            "查额失败：先确认 API Key 有账单读取权限。自定义查额还需要检查账单路径、JSON Pointer 和返回字段类型。",
+            "2FA 验证失败：开启 Android 自动日期与时间，确认账号与密钥对应，等下一个验证码再试。",
+            "仍失败时，从编辑账号复制验证结果或模型读取错误，并附上 App 版本、操作步骤、模型 ID、区域和反代日志里的 HTTP 状态码。发送前删去令牌、API Key、密码和完整回调地址。",
+        ),
+    ),
+)

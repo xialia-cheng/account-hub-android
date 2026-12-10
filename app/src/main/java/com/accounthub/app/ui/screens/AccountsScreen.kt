@@ -948,7 +948,7 @@ private fun EmptyAccountsState(
                 onClick = onOpenImportGuide,
                 modifier = Modifier.heightIn(min = 44.dp),
             ) {
-                Text("查看 6 类导入教程")
+                Text("查看教程与错误提示")
             }
         }
     }

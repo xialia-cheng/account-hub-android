@@ -416,8 +416,9 @@ class ChannelUpstream(
 
     private fun probeResult(channel: Channel, response: Response): String? {
         val source = response.body?.source() ?: return "上游没有返回验证结果（HTTP ${response.code}）"
-        val eventStream = channel == Channel.QODER ||
-            response.header("Content-Type")?.contains("text/event-stream", ignoreCase = true) == true
+        val contentType = response.header("Content-Type").orEmpty()
+        val eventStream = contentType.contains("text/event-stream", ignoreCase = true) ||
+            (channel == Channel.QODER && (!source.request(1) || source.peek().readByte() != '{'.code.toByte()))
         if (response.isSuccessful && eventStream) {
             val reader = SseReader(source)
             val decoder = ChannelStreamDecoder(channel)
@@ -439,6 +440,7 @@ class ChannelUpstream(
             return "上游未返回有效模型响应"
         }
         val body = if (source.request(64 * 1024L + 1)) null else probeJson(source.readUtf8())
+        if (channel == Channel.QODER && qoderLoginExpired(body)) return QODER_LOGIN_EXPIRED
         probeError(body)?.let { return it }
         if (!response.isSuccessful) return body?.text("message")?.take(200) ?: "上游拒绝（HTTP ${response.code}）"
         return if ((body?.get("choices") as? JsonArray)?.isNotEmpty() == true ||
@@ -469,12 +471,15 @@ class ChannelUpstream(
         val request = modelsRequest(channel, accountId, credentials) ?: error("请先登录此通道")
         return withContext(Dispatchers.IO) {
             modelHttp.newCall(request).awaitResponse().use { response ->
-                check(response.isSuccessful) { "无法获取模型列表（HTTP ${response.code}）" }
+                if (channel != Channel.QODER) {
+                    check(response.isSuccessful) { "无法获取模型列表（HTTP ${response.code}）" }
+                }
                 val source = response.body?.source() ?: error("上游未返回模型列表")
                 check(!source.request(1024 * 1024L + 1)) { "模型列表超过大小限制" }
                 val json = runCatching { appJson.parseToJsonElement(source.readUtf8()) }.getOrNull()
-                    ?: error("无法读取模型列表")
-                parseModels(json)
+                if (channel == Channel.QODER && qoderLoginExpired(json as? JsonObject)) error(QODER_LOGIN_EXPIRED)
+                check(response.isSuccessful) { "无法获取模型列表（HTTP ${response.code}）" }
+                parseModels(json ?: error("无法读取模型列表"))
             }
         }
     }
@@ -584,20 +589,53 @@ class ChannelStreamDecoder(private val channel: Channel) {
 
     /** Qoder 的帧是 {headers, body, statusCodeValue} 信封，body 里才是真正的 chunk。 */
     private fun qoderFrames(frame: SseFrameLike): List<String> {
-        val outer = runCatching { appJson.parseToJsonElement(frame.data).jsonObject }.getOrNull()
+        if (frame.event == "ping") return emptyList()
+        if (frame.data.trim() == "[DONE]") return listOf("[DONE]")
+        val outer = runCatching { appJson.parseToJsonElement(frame.data) as? JsonObject }.getOrNull()
             ?: return emptyList()
-        val status = outer.text("statusCodeValue")
-        if (status != null && status != "200") {
-            val detail = outer.text("body") ?: frame.data
+        val inner = outer["body"]
+        val innerObject = when (inner) {
+            is JsonObject -> inner
+            is JsonPrimitive -> inner.takeIf { it.isString && it.content.contains("Login expired", ignoreCase = true) }?.let {
+                runCatching { appJson.parseToJsonElement(it.content) as? JsonObject }.getOrNull()
+            }
+            else -> null
+        }
+        val expired = qoderLoginExpired(outer) || qoderLoginExpired(innerObject)
+        val status = if (expired) 401 else outer.integer("statusCodeValue")
+        if (status != null && status !in 200..299) {
+            val code = status.takeIf { it in 400..599 } ?: 502
             return listOf(
                 buildJsonObject {
-                    put("error", buildJsonObject { put("message", detail.take(400)) })
+                    put(
+                        "error",
+                        buildJsonObject {
+                            put("code", code)
+                            put("message", if (expired) QODER_LOGIN_EXPIRED else qoderUpstreamError(code))
+                        },
+                    )
                 }.toString(),
             )
         }
-        val inner = outer.text("body") ?: return emptyList()
-        return listOf(inner)
+        return when (inner) {
+            is JsonObject -> listOf(inner.toString())
+            is JsonPrimitive -> inner.takeIf { it.isString && it.content.isNotBlank() }?.let { listOf(it.content) }.orEmpty()
+            else -> if (outer["choices"] is JsonArray || outer["error"] is JsonObject) listOf(frame.data) else emptyList()
+        }
     }
+}
+
+internal const val QODER_LOGIN_EXPIRED = "Qoder 登录已过期（105 / Login expired），请重新登录"
+
+internal fun qoderLoginExpired(body: JsonObject?): Boolean =
+    body?.text("code") == "105" && body.text("message").equals("Login expired", ignoreCase = true)
+
+internal fun qoderUpstreamError(status: Int): String = when (status) {
+    400, 422 -> "Qoder 拒绝了请求，请核对所选模型"
+    401 -> "Qoder 授权无效或已过期，请重新登录"
+    403 -> "Qoder 拒绝访问，请检查账号区域及模型权限"
+    429 -> "Qoder 请求过多或额度受限，请稍后重试"
+    else -> "Qoder 上游调用失败（HTTP $status）"
 }
 
 /** 解码器只需要这两个字段，用轻量结构承接，避免依赖 gateway 包内部类型。 */

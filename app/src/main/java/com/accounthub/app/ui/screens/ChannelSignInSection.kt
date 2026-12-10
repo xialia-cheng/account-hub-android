@@ -6,13 +6,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -25,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.domain.channel.Channel
@@ -50,6 +53,7 @@ fun ChannelSignInSection(
     onSetRegion: (String?) -> Unit,
     onOpenUrl: (String) -> Unit,
     onCancel: () -> Unit,
+    onCopyText: (String, String) -> Unit,
 ) {
     var codeInput by remember(step) { mutableStateOf("") }
     var tokenInput by remember(step) { mutableStateOf("") }
@@ -64,20 +68,25 @@ fun ChannelSignInSection(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("${channel.displayName} 订阅登录", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = channel.oauth.summary(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                SelectionContainer {
+                    Column {
+                        Text("${channel.displayName} 订阅登录", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = channel.oauth.summary(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             val busy = step == ChannelSignIn.Starting || step is ChannelSignIn.AwaitingCode ||
                 step is ChannelSignIn.AwaitingDevice ||
                 step is ChannelSignIn.AwaitingPoll
-            if (signedIn && !busy) {
+            val verificationFailed = (step as? ChannelSignIn.Done)?.verification is ChannelSignIn.Verification.Failed
+            if (signedIn && !busy && !verificationFailed && step !is ChannelSignIn.Failed) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "已保存有效凭证",
+                    contentDescription = "已保存凭证",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp),
                 )
@@ -95,6 +104,7 @@ fun ChannelSignInSection(
                         Text(regionLabel(key), style = MaterialTheme.typography.labelMedium)
                     }
                 }
+                CopyAccountValue("账号区域", region?.let(::regionLabel) ?: "默认区", onCopyText)
             }
         }
 
@@ -106,20 +116,7 @@ fun ChannelSignInSection(
 
             null, ChannelSignIn.Idle, is ChannelSignIn.Done, is ChannelSignIn.Failed -> {
                 if (step is ChannelSignIn.Failed) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Error,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = step.reason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
-                    }
+                    CopyableAccountText("授权错误", step.reason, onCopyText, color = MaterialTheme.colorScheme.error)
                 }
                 if (step is ChannelSignIn.Done) {
                     val detail = when (val verification = step.verification) {
@@ -128,7 +125,7 @@ fun ChannelSignInSection(
                         ChannelSignIn.Verification.Passed -> "调用验证通过"
                         is ChannelSignIn.Verification.Failed -> "凭证已保存，调用验证失败：${verification.reason}"
                     }
-                    Text(detail, style = MaterialTheme.typography.bodySmall)
+                    CopyableAccountText("调用验证结果", detail, onCopyText)
                 }
                 if (signedIn && (step as? ChannelSignIn.Done)?.verification != ChannelSignIn.Verification.Checking) {
                     TextButton(onClick = onVerify) { Text("验证调用") }
@@ -261,6 +258,29 @@ fun ChannelSignInSection(
                 ) { Text("保存并验证") }
             }
         }
+    }
+}
+
+@Composable
+internal fun CopyAccountValue(label: String, value: String, onCopyText: (String, String) -> Unit) {
+    IconButton(onClick = { onCopyText(label, value) }, enabled = value.isNotBlank()) {
+        Icon(Icons.Rounded.ContentCopy, contentDescription = "复制$label", modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+internal fun CopyableAccountText(
+    label: String,
+    text: String,
+    onCopyText: (String, String) -> Unit,
+    color: Color = Color.Unspecified,
+    clipboardText: String = text,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        SelectionContainer(modifier = Modifier.weight(1f)) {
+            Text(text, color = color, style = MaterialTheme.typography.bodySmall)
+        }
+        CopyAccountValue(label, clipboardText, onCopyText)
     }
 }
 

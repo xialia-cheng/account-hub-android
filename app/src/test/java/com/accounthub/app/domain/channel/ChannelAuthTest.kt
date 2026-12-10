@@ -83,7 +83,10 @@ class ChannelAuthTest {
         val credentials = Credentials(channelAccessToken = "test-token")
         val errorFrame = """data: {"statusCodeValue":403,"body":"forbidden"}""" + "\n\n"
         val rejected = ChannelUpstream(authWithResponses(200 to errorFrame))
-        assertEquals("forbidden", rejected.probe(Channel.QODER, "account", credentials, "test-model"))
+        assertEquals(
+            "Qoder 拒绝访问，请检查账号区域及模型权限",
+            rejected.probe(Channel.QODER, "account", credentials, "test-model"),
+        )
 
         val empty = ChannelUpstream(authWithResponses(200 to "{}"))
         assertTrue(empty.probe(Channel.KIMI, "account", credentials, "test-model").orEmpty().contains("未返回有效"))
@@ -119,6 +122,21 @@ class ChannelAuthTest {
                 runBlocking { upstream.discoverModels(Channel.QODER, "account", credentials) }
             }
         }
+    }
+
+    @Test
+    fun qoderReportsExpiredLoginInModelLookupAndInference() {
+        val expired = """{"code":"105","message":"Login expired"}"""
+        val wrapped = """data: {"statusCodeValue":200,"body":$expired}""" + "\n\n"
+        val credentials = Credentials(channelAccessToken = "test-token")
+        val qoder = ChannelUpstream(authWithResponses(200 to expired, 200 to wrapped, 200 to expired))
+
+        assertEquals(QODER_LOGIN_EXPIRED, qoder.probe(Channel.QODER, "account", credentials, "model"))
+        assertEquals(QODER_LOGIN_EXPIRED, qoder.probe(Channel.QODER, "account", credentials, "model"))
+        val failure = assertThrows(IllegalStateException::class.java) {
+            runBlocking { qoder.discoverModels(Channel.QODER, "account", credentials) }
+        }
+        assertEquals(QODER_LOGIN_EXPIRED, failure.message)
     }
 
     private fun authWithResponses(vararg responses: Pair<Int, String>): ChannelAuth {

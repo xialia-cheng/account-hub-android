@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,9 +22,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
@@ -42,7 +46,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -58,6 +61,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +83,7 @@ import com.accounthub.app.domain.model.CustomBillingProbe
 import com.accounthub.app.domain.model.RelayRoute
 import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.ProviderIconBadge
+import com.accounthub.app.ui.components.asText
 import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.extractTotpSecret
 import com.accounthub.app.ui.components.guideForPreset
@@ -98,6 +103,8 @@ fun AccountEditorSheet(
     onAutoProbe: (String) -> Unit,
     onDiscoverApiModels: suspend (Account, String?) -> QuotaProbeResult,
     onOpenUrl: (String) -> Unit,
+    onOpenTutorial: () -> Unit,
+    onCopyText: (String, String) -> Unit,
     /**
      * 订阅通道（CLIProxyAPI 反代）登录状态。
      *
@@ -128,6 +135,7 @@ fun AccountEditorSheet(
         )
     }
     var presetQuery by remember { mutableStateOf("") }
+    var showChannels by rememberSaveable { mutableStateOf(false) }
     var presetCategory by remember { mutableStateOf<Category?>(null) }
     var selectedAuthType by remember(editingAccount) { mutableStateOf(editingAccount?.authType) }
     var saving by remember { mutableStateOf(false) }
@@ -316,58 +324,38 @@ fun AccountEditorSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = when {
-                    isEditing -> "编辑账号"
-                    selectedPreset == null -> "选择平台"
-                    else -> "添加 ${selectedPreset?.name}"
-                },
-                style = MaterialTheme.typography.headlineSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = when {
+                        isEditing -> "编辑账号"
+                        selectedPreset == null -> "选择平台"
+                        else -> "添加 ${selectedPreset?.name}"
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onOpenTutorial) { Text("教程与排错") }
+            }
 
             if (isPresetPicker) {
-                // 订阅通道优先：这 7 个是反代的主力，不必在 75 个预设里翻。
-                val channelPresets = remember(presets) {
-                    Channel.entries.mapNotNull { ch -> presets.firstOrNull { it.id == ch.presetId } }
+                fun choose(preset: ProviderPreset) {
+                    val channel = Channel.of(preset.id)
+                    selectedPreset = preset
+                    selectedAuthType = preset.authType
+                    baseUrl = preset.baseUrl
+                    billingProbe = preset.probe
+                    enabledRoutes = channel?.nativeRoutes ?: preset.routes
+                    upstreamRoutes = channel?.nativeRoutes ?: emptySet()
+                    planTier = preset.tiers.firstOrNull().orEmpty()
                 }
-                if (channelPresets.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "订阅通道（官方客户端登录）",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            channelPresets.forEach { preset ->
-                                val ch = Channel.of(preset.id) ?: return@forEach
-                                InputChip(
-                                    selected = false,
-                                    onClick = {
-                                        selectedPreset = preset
-                                        selectedAuthType = preset.authType
-                                        baseUrl = preset.baseUrl
-                                        billingProbe = preset.probe
-                                        enabledRoutes = ch.nativeRoutes
-                                        upstreamRoutes = ch.nativeRoutes
-                                        planTier = preset.tiers.firstOrNull().orEmpty()
-                                    },
-                                    label = { Text(ch.displayName, maxLines = 1, softWrap = false) },
-                                )
-                            }
-                        }
-                    }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                }
+
                 OutlinedTextField(
                     value = presetQuery,
                     onValueChange = { presetQuery = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("搜索 ${presets.size} 个平台预设", maxLines = 1) },
+                    placeholder = { Text("搜索平台或订阅通道", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp),
@@ -393,72 +381,55 @@ fun AccountEditorSheet(
                         )
                     }
                 }
-                val filteredPresets = remember(presets, presetQuery, presetCategory) {
-                    val q = presetQuery.trim()
+                val query = presetQuery.trim()
+                val filtered = remember(presets, query, presetCategory) {
                     presets.filter { preset ->
-                        (presetCategory == null || preset.category == presetCategory) &&
-                            (
-                                q.isEmpty() ||
-                                    preset.name.contains(q, ignoreCase = true) ||
-                                    preset.id.contains(q, ignoreCase = true)
-                                )
+                        val channelName = Channel.of(preset.id)?.displayName.orEmpty()
+                        val matchesQuery = query.isEmpty() || preset.name.contains(query, ignoreCase = true) ||
+                            preset.id.contains(query, ignoreCase = true) || channelName.contains(query, ignoreCase = true)
+                        matchesQuery && (presetCategory == null || preset.category == presetCategory)
                     }
                 }
-                androidx.compose.foundation.lazy.LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .heightIn(max = 460.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
+                val (channels, regular) = remember(filtered) { filtered.partition { Channel.of(it.id) != null } }
+                val searching = query.isNotEmpty()
+                val visiblePresets = if (searching) filtered else regular
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 460.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
-                    items(
-                        count = filteredPresets.size,
-                        key = { index -> filteredPresets[index].id },
-                        contentType = { "preset_row" },
-                    ) { index ->
-                        val preset = filteredPresets[index]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .hubContainer(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                )
-                                .clickable {
-                                    val ch = Channel.of(preset.id)
-                                    selectedPreset = preset
-                                    selectedAuthType = preset.authType
-                                    baseUrl = preset.baseUrl
-                                    billingProbe = preset.probe
-                                    enabledRoutes = ch?.nativeRoutes ?: preset.routes
-                                    upstreamRoutes = ch?.nativeRoutes ?: emptySet()
-                                    planTier = preset.tiers.firstOrNull().orEmpty()
-                                }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            ProviderIconBadge(
-                                presetId = preset.id,
-                                category = preset.category,
-                                size = 36.dp,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = preset.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${preset.category.displayLabel()} · ${preset.authType.displayLabel()}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                    if (!searching && channels.isNotEmpty()) {
+                        item(key = "subscription_channels") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .hubContainer(shape = RoundedCornerShape(12.dp))
+                                    .clickable(
+                                        onClickLabel = if (showChannels) "收起订阅通道" else "展开订阅通道",
+                                        onClick = { showChannels = !showChannels },
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("订阅通道（${channels.size}）", modifier = Modifier.weight(1f))
+                                Icon(
+                                    if (showChannels) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
                                 )
                             }
+                        }
+                        if (showChannels) {
+                            items(channels, key = { it.id }) { preset -> PlatformPresetRow(preset) { choose(preset) } }
+                        }
+                    }
+                    items(visiblePresets, key = { it.id }) { preset -> PlatformPresetRow(preset) { choose(preset) } }
+                    if (filtered.isEmpty()) {
+                        item {
+                            Text(
+                                "未找到平台。可清除搜索词或切换分类。",
+                                modifier = Modifier.padding(12.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                 }
@@ -510,6 +481,7 @@ fun AccountEditorSheet(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
+                    trailingIcon = { CopyAccountValue("账号名称 / 邮箱", title, onCopyText) },
                     label = {
                         Text(
                             text = when (activeCategory) {
@@ -611,6 +583,7 @@ fun AccountEditorSheet(
                         },
                         onOpenUrl = onOpenUrl,
                         onCancel = { activeAccountId?.let(onChannelCancel) },
+                        onCopyText = onCopyText,
                     )
                     val channelAccountId = activeAccountId
                     if (channelAccountId != null && channelAccountId in channelSignedInIds) {
@@ -625,6 +598,7 @@ fun AccountEditorSheet(
                             error = modelErrors[channelAccountId],
                             selected = selectedRelayModel,
                             onRefresh = refresh,
+                            onCopyText = onCopyText,
                             onSelect = { model -> selectRelayModel(model, channel.nativeRoutes) },
                         )
                     }
@@ -719,6 +693,9 @@ fun AccountEditorSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            TextButton(
+                                onClick = { onCopyText("导入说明", guide.asText()) },
+                            ) { Text("复制导入说明") }
                             val actionUrl = guide.actionUrl
                             val actionLabel = guide.actionLabel
                             if (!actionUrl.isNullOrBlank() && !actionLabel.isNullOrBlank()) {
@@ -881,6 +858,7 @@ fun AccountEditorSheet(
                                         selected = selectedRelayModel,
                                         canReadModels = canReadModels,
                                         onRead = { onDiscoverApiModels(probeAccount, enteredKey) },
+                                        onCopyText = onCopyText,
                                         onSelect = { model, result ->
                                             val native = result?.routeEvidence?.keys?.singleOrNull()?.let(::setOf)
                                                 ?: activePreset.routes.ifEmpty { enabledRoutes }
@@ -968,6 +946,7 @@ fun AccountEditorSheet(
                                 value = customUsername,
                                 onValueChange = { customUsername = it },
                                 label = { Text("自定义登录用户名（默认同邮箱地址）", maxLines = 1) },
+                                trailingIcon = { CopyAccountValue("自定义登录用户名", customUsername, onCopyText) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -1135,6 +1114,7 @@ fun AccountEditorSheet(
                                     value = modelAliasesText,
                                     onValueChange = { modelAliasesText = it },
                                     label = { Text("模型别名（每行 alias=real-model）", maxLines = 1) },
+                                    trailingIcon = { CopyAccountValue("模型别名", modelAliasesText, onCopyText) },
                                     minLines = 2,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -1185,12 +1165,9 @@ fun AccountEditorSheet(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                        Box(Modifier.padding(start = 12.dp)) {
+                            CopyableAccountText("保存错误", error, onCopyText, color = MaterialTheme.colorScheme.onErrorContainer)
+                        }
                     }
                 }
 
@@ -1413,11 +1390,42 @@ fun AccountEditorSheet(
 }
 
 @Composable
+private fun PlatformPresetRow(preset: ProviderPreset, onSelect: () -> Unit) {
+    val channel = Channel.of(preset.id)
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .hubContainer(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ProviderIconBadge(preset.id, preset.category, size = 32.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                channel?.displayName ?: preset.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (channel == null) "${preset.category.displayLabel()} · ${preset.authType.displayLabel()}" else "订阅通道",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ApiAccountModelPicker(
     savedResult: QuotaProbeResult?,
     selected: String?,
     canReadModels: Boolean,
     onRead: suspend () -> QuotaProbeResult,
+    onCopyText: (String, String) -> Unit,
     onSelect: (String, QuotaProbeResult?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -1447,6 +1455,7 @@ private fun ApiAccountModelPicker(
             }
         },
         onSelect = { onSelect(it, result) },
+        onCopyText = onCopyText,
     )
 }
 
@@ -1458,6 +1467,7 @@ private fun AccountModelPicker(
     canRefresh: Boolean = true,
     fetching: Boolean = false,
     onRefresh: (() -> Unit)?,
+    onCopyText: (String, String) -> Unit,
     onSelect: (String) -> Unit,
 ) {
     val modelIds = result?.modelIds.orEmpty()
@@ -1480,6 +1490,7 @@ private fun AccountModelPicker(
                     modelIds.forEach { model ->
                         DropdownMenuItem(
                             text = { Text(model) },
+                            trailingIcon = { CopyAccountValue("模型 ID", model, onCopyText) },
                             onClick = {
                                 onSelect(model)
                                 menuOpen = false
@@ -1488,6 +1499,7 @@ private fun AccountModelPicker(
                     }
                 }
             }
+            CopyAccountValue("模型列表", modelIds.joinToString("\n"), onCopyText)
         }
     }
     if (modelIds.isEmpty()) {
@@ -1496,6 +1508,7 @@ private fun AccountModelPicker(
                 value = manualId,
                 onValueChange = { manualId = it },
                 label = { Text("模型 ID") },
+                trailingIcon = { CopyAccountValue("模型 ID", manualId, onCopyText) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -1509,7 +1522,13 @@ private fun AccountModelPicker(
         onRefresh == null -> "此通道暂未接入模型列表"
         else -> null
     }
-    detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    detail?.let {
+        when {
+            error != null -> CopyableAccountText("模型读取错误", it, onCopyText)
+            selected != null -> CopyableAccountText("模型 ID", it, onCopyText, clipboardText = selected)
+            else -> SelectionContainer { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
 }
 
 private fun detectApiKeyHint(key: String): String? {

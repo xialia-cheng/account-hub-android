@@ -17,9 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Close
@@ -37,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,8 +71,10 @@ import com.accounthub.app.ui.ThemePreference
 import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.allImportGuideSections
+import com.accounthub.app.ui.components.asText
 import com.accounthub.app.ui.components.description
 import com.accounthub.app.ui.components.displayLabel
+import com.accounthub.app.ui.components.errorGuideSections
 import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
@@ -94,10 +98,10 @@ fun SettingsScreen(
     onSaveGithubToken: (String) -> Unit,
     onInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenTutorial: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
-    var showGuideDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().imePadding(),
@@ -233,21 +237,21 @@ fun SettingsScreen(
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("全量导入教程", style = MaterialTheme.typography.titleMedium)
+                Text("教程与排错", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "覆盖邮箱应用密码、OAuth 2.0、网页会员 2FA、官方 API、中转站自定义查额与反代客户端导入。",
+                    text = "邮箱导入、订阅授权、模型配置和第三方应用接入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FilledTonalButton(
-                    onClick = { showGuideDialog = true },
+                    onClick = onOpenTutorial,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("查看全部 6 类导入教程")
+                    Text("查看教程与错误提示")
                 }
             }
         }
@@ -274,10 +278,6 @@ fun SettingsScreen(
                 )
             }
         }
-    }
-
-    if (showGuideDialog) {
-        AllImportGuidesDialog(onDismiss = { showGuideDialog = false })
     }
 }
 
@@ -794,45 +794,96 @@ private fun formatMegabytes(bytes: Long): String {
 }
 
 @Composable
-fun AllImportGuidesDialog(onDismiss: () -> Unit) {
-    val guides = remember { allImportGuideSections() }
+fun AllImportGuidesDialog(
+    onCopyText: (String, String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tutorials = remember { allImportGuideSections() }
+    val errors = remember { errorGuideSections() }
+    var showingErrors by rememberSaveable { mutableStateOf(false) }
+    var expandedTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    val guides = if (showingErrors) errors else tutorials
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("全量导入方式教程") },
+        title = { Text("教程与排错") },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                guides.forEachIndexed { idx, guide ->
-                    if (idx > 0) HorizontalDivider()
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = guide.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = guide.summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        guide.steps.forEachIndexed { stepIdx, step ->
-                            Text(
-                                text = "${stepIdx + 1}. $step",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !showingErrors,
+                        onClick = { showingErrors = false },
+                        label = { Text("全套教程") },
+                    )
+                    FilterChip(
+                        selected = showingErrors,
+                        onClick = { showingErrors = true },
+                        label = { Text("错误提示") },
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(guides, key = { it.title }) { guide ->
+                        val expanded = expandedTitle == guide.title
+                        Column(
+                            modifier = Modifier.hubContainer(shape = RoundedCornerShape(12.dp)),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { expandedTitle = guide.title.takeUnless { expanded } }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(guide.title, style = MaterialTheme.typography.titleSmall)
+                                    if (showingErrors) {
+                                        Text(
+                                            guide.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (expanded) "收起" else "展开",
+                                )
+                            }
+                            if (expanded) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                    SelectionContainer {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (!showingErrors) Text(guide.summary, style = MaterialTheme.typography.bodySmall)
+                                            guide.steps.forEachIndexed { index, step ->
+                                                Text("${index + 1}. $step", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            guide.tips?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                        }
+                                    }
+                                    val url = guide.actionUrl
+                                    val label = guide.actionLabel
+                                    if (url != null && label != null) {
+                                        TextButton(onClick = { onOpenUrl(url) }) { Text(label) }
+                                    }
+                                    TextButton(onClick = { onCopyText(guide.title, guide.asText()) }) { Text("复制本节") }
+                                }
+                            }
                         }
                     }
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("我知道了")
-            }
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    val label = if (showingErrors) "错误提示" else "全套教程"
+                    onCopyText(label, guides.joinToString("\n\n") { it.asText() })
+                },
+            ) { Text("复制全部") }
         },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }

@@ -139,7 +139,19 @@ class UiFormattingAndCipherTest {
                 "otpauth://totp/OpenAI:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=OpenAI",
             ),
         )
-        assertTrue(com.accounthub.app.ui.components.allImportGuideSections().size == 6)
+    }
+
+    @Test
+    fun tutorialsCoverSubscriptionChannelsAndThirdPartySetup() {
+        val tutorials = com.accounthub.app.ui.components.allImportGuideSections()
+        for (channel in com.accounthub.app.domain.channel.Channel.entries) {
+            assertTrue(tutorials.contains(com.accounthub.app.ui.components.channelGuide(channel)))
+        }
+        assertTrue(tutorials.any { it.title == "批量导入邮箱" })
+        assertTrue(tutorials.single { it.title == "第三方应用接入" }.steps.any { "http://127.0.0.1:18765/v1" in it })
+        val errors = com.accounthub.app.ui.components.errorGuideSections().flatMap { it.steps }
+        assertTrue(errors.any { "105 / Login expired" in it })
+        assertTrue(errors.any { "Invalid local gateway token" in it })
     }
 
     @Test
