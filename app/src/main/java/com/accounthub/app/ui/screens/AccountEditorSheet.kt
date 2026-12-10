@@ -102,6 +102,7 @@ fun AccountEditorSheet(
     channelSignedInIds: Set<String> = emptySet(),
     channelRegions: Map<String, String> = emptyMap(),
     onChannelStart: (String) -> Unit = {},
+    onChannelVerify: (String) -> Unit = {},
     onChannelCode: (String, String) -> Unit = { _, _ -> },
     onChannelToken: (String, String) -> Unit = { _, _ -> },
     onChannelRegion: (String, String?) -> Unit = { _, _ -> },
@@ -522,12 +523,13 @@ fun AccountEditorSheet(
 
                 // 3.5 订阅通道登录（CLIProxyAPI 反代）
                 if (channel != null) {
-                    val effectiveChannelRegion = activeAccountId?.let { channelRegions[it] } ?: pendingChannelRegion
+                    val effectiveChannelRegion = if (activeAccountId != null) channelRegions[activeAccountId] else pendingChannelRegion
                     ChannelSignInSection(
                         channel = channel,
                         step = activeAccountId?.let { channelSignIn[it] },
                         region = effectiveChannelRegion,
                         signedIn = activeAccountId in channelSignedInIds,
+                        onVerify = { activeAccountId?.let(onChannelVerify) },
                         onStart = {
                             // 登录要先有库里的账号（要写 token），所以没保存过就先把草稿落库；
                             // 之后按保存时复用同一个 id，不会建出两个账号。

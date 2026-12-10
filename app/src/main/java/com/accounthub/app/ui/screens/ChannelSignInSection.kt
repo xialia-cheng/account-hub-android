@@ -44,6 +44,7 @@ fun ChannelSignInSection(
     region: String?,
     signedIn: Boolean,
     onStart: () -> Unit,
+    onVerify: () -> Unit,
     onSubmitCode: (String) -> Unit,
     onSubmitToken: (String) -> Unit,
     onSetRegion: (String?) -> Unit,
@@ -70,13 +71,13 @@ fun ChannelSignInSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            val busy = step is ChannelSignIn.AwaitingCode ||
+            val busy = step == ChannelSignIn.Starting || step is ChannelSignIn.AwaitingCode ||
                 step is ChannelSignIn.AwaitingDevice ||
                 step is ChannelSignIn.AwaitingPoll
             if (signedIn && !busy) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "已登录",
+                    contentDescription = "已保存有效凭证",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp),
                 )
@@ -98,6 +99,11 @@ fun ChannelSignInSection(
         }
 
         when (step) {
+            ChannelSignIn.Starting -> {
+                Text("正在处理授权…", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+            }
+
             null, ChannelSignIn.Idle, is ChannelSignIn.Done, is ChannelSignIn.Failed -> {
                 if (step is ChannelSignIn.Failed) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -114,6 +120,18 @@ fun ChannelSignInSection(
                             modifier = Modifier.padding(start = 6.dp),
                         )
                     }
+                }
+                if (step is ChannelSignIn.Done) {
+                    val detail = when (val verification = step.verification) {
+                        ChannelSignIn.Verification.NeedsModel -> "凭证已保存，配置模型后可验证"
+                        ChannelSignIn.Verification.Checking -> "凭证已保存，正在验证调用"
+                        ChannelSignIn.Verification.Passed -> "调用验证通过"
+                        is ChannelSignIn.Verification.Failed -> "凭证已保存，调用验证失败：${verification.reason}"
+                    }
+                    Text(detail, style = MaterialTheme.typography.bodySmall)
+                }
+                if (signedIn && (step as? ChannelSignIn.Done)?.verification != ChannelSignIn.Verification.Checking) {
+                    TextButton(onClick = onVerify) { Text("验证调用") }
                 }
                 OutlinedButton(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -140,7 +158,7 @@ fun ChannelSignInSection(
                 OutlinedTextField(
                     value = codeInput,
                     onValueChange = { codeInput = it },
-                    label = { Text("回调地址或授权码") },
+                    label = { Text("完整回调地址") },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.fillMaxWidth(),

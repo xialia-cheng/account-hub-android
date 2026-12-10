@@ -89,31 +89,21 @@ class ChannelAuth(private val http: OkHttpClient) {
         return url.build().toString()
     }
 
-    /**
-     * 从用户粘回来的内容里取出授权码。
-     *
-     * 用户可能粘整条回调 URL，也可能只粘 code，两种都认。
-     */
-    fun extractCode(raw: String): String {
-        val text = raw.trim()
-        if (text.isEmpty()) throw ChannelAuthException("请粘贴回调地址或授权码")
-        if (!text.startsWith("http", ignoreCase = true)) return text
-        val url = runCatching { text.toHttpUrl() }
-            .getOrElse { throw ChannelAuthException("回调地址格式不正确") }
-        url.queryParameter("error")?.let { error ->
-            val description = url.queryParameter("error_description") ?: error
-            throw ChannelAuthException("授权被拒绝：$description")
+    fun extractCallbackCode(channel: Channel, raw: String, expectedState: String): String {
+        val spec = channel.oauth as? OAuthSpec.PkceLoopback
+            ?: throw ChannelAuthException("该通道不支持回调登录")
+        val url = runCatching { raw.trim().toHttpUrl() }
+            .getOrElse { throw ChannelAuthException("请粘贴完整的回调地址") }
+        val callback = url.newBuilder().query(null).fragment(null).build()
+        if (callback != spec.redirectUri.toHttpUrl()) {
+            throw ChannelAuthException("回调地址与当前授权不匹配，请重新发起登录")
         }
-        return url.queryParameter("code")?.takeIf { it.isNotBlank() }
-            ?: throw ChannelAuthException("回调地址里没有 code 参数")
-    }
-
-    /** 校验回调 state 与发起时一致，防止拿错回调去换 token。 */
-    fun verifyState(raw: String, expected: String) {
-        if (!raw.trim().startsWith("http", ignoreCase = true)) return
-        val url = runCatching { raw.toHttpUrl() }.getOrNull() ?: return
-        val returned = url.queryParameter("state") ?: return
-        if (returned != expected) throw ChannelAuthException("state 不匹配，请重新发起登录")
+        if (url.queryParameterValues("state").singleOrNull() != expectedState) {
+            throw ChannelAuthException("回调 state 缺失或不匹配，请重新发起登录")
+        }
+        if (url.queryParameter("error") != null) throw ChannelAuthException("授权被拒绝")
+        return url.queryParameterValues("code").singleOrNull()?.takeIf { it.isNotBlank() }
+            ?: throw ChannelAuthException("回调地址缺少有效的授权码")
     }
 
     // ------------------------------------------------------------ PKCE 换 token
@@ -245,8 +235,8 @@ class ChannelAuth(private val http: OkHttpClient) {
             transientErrors = 0
             // 404 = 用户还没在网页上完成授权。
             if (status == 404) continue
-            val token = json.text("token") ?: json.text("access_token")
-            if (status in 200..299 && token != null) return tokensFrom(json)
+            val token = json.text("access_token") ?: json.text("token")
+            if (status in 200..299 && token != null) return tokensFrom(json, token)
             if (status in 200..299) continue
             throw ChannelAuthException("登录失败（HTTP $status）", status)
         }
@@ -271,8 +261,9 @@ class ChannelAuth(private val http: OkHttpClient) {
             .get()
             .build()
         val (status, json) = execute(request)
-        val token = json.text("token")
-            ?: throw ChannelAuthException("Copilot 会话换取失败（HTTP $status）", status)
+        if (status !in 200..299) throw ChannelAuthException("Copilot 会话换取失败（HTTP $status）", status)
+        val token = json.text("token")?.takeIf(::isValidHeaderSecret)
+            ?: throw ChannelAuthException("Copilot 会话响应缺少有效令牌（HTTP $status）", status)
         val raw = json.long("expires_at")
         val expiresAt = raw?.let { if (it < 10_000_000_000L) it * 1000 else it }
         // refreshToken 存 GitHub token，续期时还要用它再换一次会话 token。
@@ -282,7 +273,8 @@ class ChannelAuth(private val http: OkHttpClient) {
     // ------------------------------------------------------------------- 续期
 
     /** 通道能否自动续期；ManualToken 只能重新粘贴。 */
-    fun canRefresh(channel: Channel): Boolean = channel.oauth !is OAuthSpec.ManualToken
+    fun canRefresh(channel: Channel): Boolean =
+        channel.oauth is OAuthSpec.PkceLoopback || channel.oauth is OAuthSpec.DeviceCode
 
     /** 用 refresh_token 续期。 */
     fun refresh(channel: Channel, credentials: Credentials): ChannelTokens {
@@ -303,7 +295,7 @@ class ChannelAuth(private val http: OkHttpClient) {
             .apply { if (scope.isNotBlank()) add("scope", scope) }
             .build()
         val (status, json) = formJson(channel, endpoint, form)
-        if (json.text("access_token") == null) {
+        if (status !in 200..299 || json.text("access_token") == null) {
             throw ChannelAuthException("登录已失效，请重新登录（HTTP $status）", status)
         }
         return tokensFrom(json).copy(
@@ -359,12 +351,12 @@ class ChannelAuth(private val http: OkHttpClient) {
 
     // --------------------------------------------------------------- HTTP 细节
 
-    private fun tokensFrom(json: JsonObject): ChannelTokens {
-        val token = json.text("access_token")
-            ?: throw ChannelAuthException("响应缺少 access_token")
+    private fun tokensFrom(json: JsonObject, token: String? = json.text("access_token")): ChannelTokens {
+        val accessToken = token?.takeIf(::isValidHeaderSecret)
+            ?: throw ChannelAuthException("响应缺少有效的 access token")
         val expiry = json.long("expires_at")?.let { if (it < 10_000_000_000L) it * 1000 else it }
             ?: json.long("expires_in")?.let { System.currentTimeMillis() + it * 1000 }
-        return ChannelTokens(token, json.text("refresh_token"), expiry)
+        return ChannelTokens(accessToken, json.text("refresh_token"), expiry)
     }
 
     private fun postForm(
@@ -372,7 +364,11 @@ class ChannelAuth(private val http: OkHttpClient) {
         endpoint: String,
         form: FormBody,
         withIdentity: Boolean,
-    ): ChannelTokens = tokensFrom(formJson(channel, endpoint, form, withIdentity).second)
+    ): ChannelTokens {
+        val (status, json) = formJson(channel, endpoint, form, withIdentity)
+        if (status !in 200..299) throw ChannelAuthException("换取令牌失败（HTTP $status）", status)
+        return tokensFrom(json)
+    }
 
     private fun postJson(channel: Channel, endpoint: String, form: FormBody): JsonObject =
         formJson(channel, endpoint, form).second

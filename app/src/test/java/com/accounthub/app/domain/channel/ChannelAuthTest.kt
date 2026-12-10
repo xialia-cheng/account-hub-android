@@ -1,0 +1,110 @@
+package com.accounthub.app.domain.channel
+
+import com.accounthub.app.domain.model.Credentials
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChannelAuthTest {
+    @Test
+    fun qoderAcceptsBothTokenFieldsAndWaitsOnEmptyValue() = runBlocking {
+        for (field in listOf("token", "access_token")) {
+            val auth = authWithResponses(
+                404 to "",
+                200 to """{"access_token":""}""",
+                200 to """{"$field":"test-token","expires_at":1800000000}""",
+            )
+            val tokens = auth.pollPkceToken(Channel.QODER, "verifier", "nonce", intervalSeconds = 0)
+            assertEquals("test-token", tokens.accessToken)
+            assertEquals(1_800_000_000_000L, tokens.expiresAtEpochMs)
+            assertFalse(auth.canRefresh(Channel.QODER))
+        }
+    }
+
+    @Test
+    fun codexRequiresAnExactCallbackAndStateBeforeExchanging() {
+        val channel = Channel.CODEX
+        val auth = authWithResponses()
+        val redirect = (channel.oauth as OAuthSpec.PkceLoopback).redirectUri
+        assertEquals("test-code", auth.extractCallbackCode(channel, "$redirect?code=test-code&state=expected", "expected"))
+        val invalidCallbacks = listOf(
+            "test-code",
+            "$redirect?code=test-code",
+            "$redirect?code=test-code&state=stale",
+            "$redirect?code=test-code&state=expected&state=stale",
+            "https://example.test/auth/callback?code=test-code&state=expected",
+        )
+        for (callback in invalidCallbacks) {
+            assertThrows(ChannelAuthException::class.java) {
+                auth.extractCallbackCode(channel, callback, "expected")
+            }
+        }
+    }
+
+    @Test
+    fun copilotReportsFailureAfterGitHubAuthorization() {
+        val flow = ChannelSignInFlow(authWithResponses(403 to """{"token":"must-not-be-accepted"}"""))
+        val error = assertThrows(ChannelAuthException::class.java) {
+            flow.normalize(Channel.COPILOT, ChannelTokens("test-github-token", null, null))
+        }
+        assertEquals(403, error.statusCode)
+        assertTrue(error.message.orEmpty().contains("GitHub 已授权"))
+    }
+
+    @Test
+    fun devicePollingWaitsAndReportsExpiredOrDenied() = runBlocking {
+        val challenge = DeviceCodeChallenge("device", "user", "https://example.test", 30, 0)
+        val pending = authWithResponses(
+            400 to """{"error":"authorization_pending"}""",
+            200 to """{"access_token":"device-token"}""",
+        )
+        assertEquals("device-token", pending.pollDeviceToken(Channel.KIMI, challenge).accessToken)
+        for ((error, message) in listOf("expired_token" to "设备码已过期", "access_denied" to "授权被拒绝")) {
+            val auth = authWithResponses(400 to """{"error":"$error"}""")
+            assertThrows(ChannelAuthException::class.java) {
+                runBlocking { auth.pollDeviceToken(Channel.GROK, challenge) }
+            }.let { failure ->
+                assertTrue(failure.message.orEmpty().contains(message))
+            }
+        }
+    }
+
+    @Test
+    fun verificationRejectsHttpSuccessWithoutAnInferenceResponse() {
+        val credentials = Credentials(channelAccessToken = "test-token")
+        val errorFrame = """data: {"statusCodeValue":403,"body":"forbidden"}""" + "\n\n"
+        val rejected = ChannelUpstream(authWithResponses(200 to errorFrame))
+        assertEquals("forbidden", rejected.probe(Channel.QODER, "account", credentials, "test-model"))
+
+        val empty = ChannelUpstream(authWithResponses(200 to "{}"))
+        assertTrue(empty.probe(Channel.KIMI, "account", credentials, "test-model").orEmpty().contains("未返回有效"))
+
+        val valid = ChannelUpstream(authWithResponses(200 to """{"choices":[{"message":{"content":"hi"}}]}"""))
+        assertNull(valid.probe(Channel.KIMI, "account", credentials, "test-model"))
+    }
+
+    private fun authWithResponses(vararg responses: Pair<Int, String>): ChannelAuth {
+        val queue = ArrayDeque(responses.toList())
+        return ChannelAuth(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val (status, body) = checkNotNull(queue.removeFirstOrNull()) { "Unexpected authorization request" }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(status)
+                    .message("Test response")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }.build(),
+        )
+    }
+}

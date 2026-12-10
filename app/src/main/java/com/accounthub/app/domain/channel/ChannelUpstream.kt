@@ -3,6 +3,7 @@ package com.accounthub.app.domain.channel
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.RelayRoute
+import com.accounthub.app.gateway.SseReader
 import com.accounthub.app.util.isValidHeaderSecret
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -17,6 +18,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -369,45 +371,85 @@ class ChannelUpstream(
     private fun machineType(accountId: String): String =
         machineTypes[(DeviceIdentity.derive(accountId, "QODER-mtype").first().code) % machineTypes.size]
 
-    /**
-     * 轻量连通性检查：发一次最小请求，只判断 token 能不能过上游。
-     *
-     * 成功返回 null，失败返回可直接展示的原因。用 max_tokens=1 压住消耗。
-     */
+    /** 用一次短推理验证已选模型和通道凭证。 */
     fun probe(channel: Channel, accountId: String, credentials: Credentials, model: String): String? {
+        val route = channel.nativeRoutes.single()
+        val responses = route == RelayRoute.RESPONSES
         val body = buildJsonObject {
             put("model", model)
-            put(
-                "messages",
-                JsonArray(
-                    listOf(
-                        buildJsonObject {
-                            put("role", "user")
-                            put("content", "hi")
-                        },
-                    ),
-                ),
-            )
-            put("max_tokens", 1)
-            put("stream", false)
+            if (responses) {
+                put("input", "hi")
+            } else {
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put("content", "hi")
+                            },
+                        )
+                    },
+                )
+                put("max_tokens", 1)
+            }
+            put("stream", responses)
         }
         val request = try {
-            request(channel, accountId, credentials, RelayRoute.CHAT, body, stream = false)
-        } catch (error: Exception) {
+            request(channel, accountId, credentials, route, body, stream = responses)
+        } catch (error: IllegalArgumentException) {
+            return error.message ?: "请求构造失败"
+        } catch (error: IllegalStateException) {
             return error.message ?: "请求构造失败"
         }
         return try {
-            http.newCall(request).execute().use { response ->
-                if (response.isSuccessful) return null
-                val raw = response.body?.string().orEmpty()
-                val parsed = runCatching { appJson.parseToJsonElement(raw).jsonObject }.getOrNull()
-                val detail = parsed?.let { json -> (json["error"] as? JsonObject)?.text("message") ?: json.text("message") }
-                detail?.take(200) ?: "上游拒绝（HTTP ${response.code}）"
-            }
+            http.newCall(request).execute().use { response -> probeResult(channel, response) }
         } catch (error: java.io.IOException) {
-            "网络不可达：${error.message ?: "未知错误"}"
+            "连通性检查未完成：${error.message ?: "网络或响应异常"}"
         }
     }
+
+    private fun probeResult(channel: Channel, response: Response): String? {
+        val source = response.body?.source() ?: return "上游没有返回验证结果（HTTP ${response.code}）"
+        val eventStream = channel == Channel.QODER ||
+            response.header("Content-Type")?.contains("text/event-stream", ignoreCase = true) == true
+        if (response.isSuccessful && eventStream) {
+            val reader = SseReader(source)
+            val decoder = ChannelStreamDecoder(channel)
+            repeat(32) {
+                val frame = reader.read() ?: return "上游流结束，未返回有效模型响应"
+                for (data in decoder.decode(SseFrameLike(frame.event, frame.data))) {
+                    val body = probeJson(data)
+                    probeError(body)?.let { return it }
+                    if (body?.text("type") in setOf("error", "response.failed") || frame.event == "error") {
+                        return "上游返回推理错误"
+                    }
+                    if (body?.text("type") in setOf("response.output_text.delta", "response.completed") ||
+                        (body?.get("choices") as? JsonArray)?.isNotEmpty() == true
+                    ) {
+                        return null
+                    }
+                }
+            }
+            return "上游未返回有效模型响应"
+        }
+        val body = if (source.request(64 * 1024L + 1)) null else probeJson(source.readUtf8())
+        probeError(body)?.let { return it }
+        if (!response.isSuccessful) return body?.text("message")?.take(200) ?: "上游拒绝（HTTP ${response.code}）"
+        return if ((body?.get("choices") as? JsonArray)?.isNotEmpty() == true ||
+            body?.text("status") == "completed"
+        ) {
+            null
+        } else {
+            "上游未返回有效模型响应"
+        }
+    }
+
+    private fun probeJson(raw: String): JsonObject? =
+        runCatching { appJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+
+    private fun probeError(body: JsonObject?): String? =
+        (body?.get("error") as? JsonObject)?.text("message")?.take(200)
 
     private val http: okhttp3.OkHttpClient = auth.client
 

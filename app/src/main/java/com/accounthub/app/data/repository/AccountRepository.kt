@@ -9,6 +9,7 @@ import com.accounthub.app.data.local.RequestLogEntity
 import com.accounthub.app.data.local.hasAnySecret
 import com.accounthub.app.data.local.mergeCredentials
 import com.accounthub.app.data.preset.appJson
+import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.BillingProbe
@@ -37,6 +38,8 @@ interface AccountRepository {
     suspend fun findWithCredentials(id: String): Pair<Account, Credentials>?
     suspend fun save(account: Account, credentials: Credentials? = null)
     suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean
+    suspend fun replaceChannelCredentials(id: String, presetId: String, expected: Credentials, replacement: Credentials): Boolean =
+        find(id)?.presetId == presetId && replaceCredentials(id, expected, replacement)
     suspend fun updateQuotas(
         id: String,
         checkedAt: Long,
@@ -64,7 +67,15 @@ internal class RoomAccountRepository(
     override val credentialPresence: Flow<Map<String, Boolean>> = observedRows
         .map { rows ->
             rows.associate { row ->
-                val present = runCatching { decodeCredentials(row.credentialsJson).hasAnySecret() }.getOrDefault(false)
+                val present = runCatching {
+                    val credentials = decodeCredentials(row.credentialsJson)
+                    if (Channel.of(row.presetId) != null) {
+                        !credentials.channelAccessToken.isNullOrBlank() &&
+                            credentials.channelExpiresAt?.let { it > System.currentTimeMillis() } != false
+                    } else {
+                        credentials.hasAnySecret()
+                    }
+                }.getOrDefault(false)
                 row.id to present
             }
         }
@@ -127,8 +138,15 @@ internal class RoomAccountRepository(
     }
 
     override suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean =
+        replaceCredentials(id, expected, replacement, presetId = null)
+
+    override suspend fun replaceChannelCredentials(id: String, presetId: String, expected: Credentials, replacement: Credentials): Boolean =
+        replaceCredentials(id, expected, replacement, presetId)
+
+    private suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials, presetId: String?): Boolean =
         database.withTransaction {
             val row = accountsDao.find(id) ?: return@withTransaction false
+            if (presetId != null && row.presetId != presetId) return@withTransaction false
             val current = runCatching { decodeCredentials(row.credentialsJson) }.getOrNull()
                 ?: return@withTransaction false
             if (current != expected) return@withTransaction false

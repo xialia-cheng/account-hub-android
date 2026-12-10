@@ -331,7 +331,7 @@ fun channelGuide(channel: Channel): ImportGuide = when (channel) {
             "先保存账号，然后点「开始登录」。",
             "点「打开授权页」，用你的 ChatGPT 账号登录并同意授权。",
             "浏览器最后会跳到 http://localhost:1455/auth/callback?code=... 这个页面打不开是正常的。",
-            "把地址栏里整条地址复制，粘回「回调地址或授权码」框，点「完成」。",
+            "把地址栏里整条地址复制，粘回「完整回调地址」框，点「完成」。",
         ),
         actionLabel = "打开 ChatGPT",
         actionUrl = "https://chatgpt.com/",
@@ -411,7 +411,7 @@ fun channelGuide(channel: Channel): ImportGuide = when (channel) {
         summary = "Qoder 每个请求都带 COSY 签名（RSA 包裹会话密钥 + AES 加密身份 + MD5 签名），这里已全部复现。",
         steps = listOf(
             "先保存账号并选好区域（国际区 / 国内区）。",
-            "点「开始登录」。国际区会显示设备码：打开授权页输入即可。",
+            "点「开始登录」。打开手机浏览器授权页，完成授权后回到 App 等待验证。",
             "如果拿不到设备码，也可以直接粘贴 access token（账号页 / 开发者工具里都能取）。",
             "点「保存并验证」确认可用。",
         ),

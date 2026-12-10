@@ -7,6 +7,8 @@ import com.accounthub.app.domain.channel.ChannelAuth
 import com.accounthub.app.domain.channel.ChannelStreamDecoder
 import com.accounthub.app.domain.channel.ChannelUpstream
 import com.accounthub.app.domain.channel.SseFrameLike
+import com.accounthub.app.domain.model.Account
+import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.domain.model.RelayRoute
@@ -29,6 +31,7 @@ import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
@@ -308,21 +311,25 @@ class RelayServer(
         } catch (_: IllegalStateException) {
             return Failure(503, "Account credentials could not be decrypted", true)
         }
-        if (current == null || !current.first.relayEnabled || current.first.baseUrl != account.baseUrl ||
-            current.first.modelAliases != account.modelAliases || route !in current.first.enabledRoutes ||
-            payload.pool !in current.first.poolIds ||
-            candidate.route !in current.first.upstreamRoutes.ifEmpty { current.first.enabledRoutes }
-        ) {
+        fun matchesConfiguration(updated: Account): Boolean =
+            updated.relayEnabled && updated.presetId == account.presetId && updated.baseUrl == account.baseUrl &&
+                updated.modelAliases == account.modelAliases && route in updated.enabledRoutes &&
+                payload.pool in updated.poolIds && candidate.route in updated.upstreamRoutes.ifEmpty { updated.enabledRoutes }
+
+        if (current == null || !matchesConfiguration(current.first)) {
             return Failure(503, "Account configuration changed", true)
         }
-        // 订阅通道 token 快过期就先续期，免得请求到一半失效。
-        val credentials = refreshChannelCredentials(account.id, Channel.of(account.presetId), current.second)
-        val secret = credentials.apiKey?.takeIf(String::isNotBlank)
-            ?: credentials.channelAccessToken?.takeIf(String::isNotBlank)
-            ?: return Failure(503, "An enabled account is missing an API key", true)
-        // 订阅通道（CLIProxyAPI 反代）走自己的端点与伪装头，不经过通用 provider 规则。
         val channel = Channel.of(account.presetId)
-            ?.takeIf { credentials.channelAccessToken?.isNotBlank() == true }
+        val credentials = if (channel != null && channelAuth.canRefresh(channel) &&
+            !current.second.channelRefreshToken.isNullOrBlank() && channelAuth.needsRefresh(current.second)
+        ) {
+            refreshChannelCredentials(account, channel, ::matchesConfiguration)
+                ?: return Failure(503, "Account configuration changed or credentials could not be read", true)
+        } else {
+            current.second
+        }
+        val secret = if (channel == null) credentials.apiKey else credentials.channelAccessToken
+        if (secret.isNullOrBlank()) return Failure(503, "An enabled account is missing upstream credentials", true)
         val body = try {
             translator.request(route, candidate.route, payload.body, candidate.model, payload.streaming)
         } catch (e: UnsupportedTranslation) {
@@ -502,19 +509,15 @@ class RelayServer(
      * 真失效会由上游 401 反映出来。
      */
     private suspend fun refreshChannelCredentials(
-        accountId: String,
-        channel: Channel?,
-        credentials: com.accounthub.app.domain.model.Credentials,
-    ): com.accounthub.app.domain.model.Credentials {
-        if (channel == null || !channelAuth.canRefresh(channel) || !channelAuth.needsRefresh(credentials)) {
-            return credentials
-        }
-        // 同一账号同时只允许一个刷新，避免并发请求把 refresh_token 用废。
+        account: Account,
+        channel: Channel,
+        matchesConfiguration: (Account) -> Boolean,
+    ): Credentials? {
+        val accountId = account.id
         val lock = refreshLocks.getOrPut(accountId) { Mutex() }
         return lock.withLock {
-            val latest = runCatching { repository.findWithCredentials(accountId)?.second }.getOrNull()
-                ?: return@withLock credentials
-            if (!channelAuth.needsRefresh(latest)) return@withLock latest
+            val latest = readChannelCredentials(accountId, matchesConfiguration) ?: return@withLock null
+            if (!channelAuth.needsRefresh(latest) || latest.channelRefreshToken.isNullOrBlank()) return@withLock latest
             try {
                 val tokens = withContext(Dispatchers.IO) { channelAuth.refresh(channel, latest) }
                 val renewed = latest.copy(
@@ -522,14 +525,26 @@ class RelayServer(
                     channelRefreshToken = tokens.refreshToken ?: latest.channelRefreshToken,
                     channelExpiresAt = tokens.expiresAtEpochMs,
                 )
-                repository.save(repository.find(accountId) ?: return@withLock latest, renewed)
-                renewed
+                val current = readChannelCredentials(accountId, matchesConfiguration) ?: return@withLock null
+                coroutineContext.ensureActive()
+                if (current == latest) {
+                    repository.replaceChannelCredentials(accountId, account.presetId, latest, renewed)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 System.err.println("Pocket Relay could not refresh the channel token: ${error.javaClass.simpleName}")
-                latest
             }
+            readChannelCredentials(accountId, matchesConfiguration)
         }
     }
+
+    private suspend fun readChannelCredentials(
+        accountId: String,
+        matchesConfiguration: (Account) -> Boolean,
+    ): Credentials? =
+        com.accounthub.app.util.runSuspendCatching { repository.findWithCredentials(accountId) }.getOrNull()
+            ?.takeIf { matchesConfiguration(it.first) }?.second
 
     /** 订阅通道的帧形状与 OpenAI 不同，先解码成标准 chunk 再走通用流程。 */
     private fun channelFrames(decoder: ChannelStreamDecoder?, frame: SseFrame): List<SseFrame> {
