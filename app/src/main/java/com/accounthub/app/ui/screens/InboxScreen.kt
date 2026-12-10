@@ -39,7 +39,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Forward
-import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
@@ -53,13 +52,14 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.MarkEmailUnread
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -87,11 +87,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -194,8 +196,10 @@ fun InboxScreen(
     var composeDraft by remember { mutableStateOf<ComposeDraft?>(null) }
     var showOAuthDialog by remember { mutableStateOf(false) }
 
-    var searchQuery by remember(selectedAccountId) { mutableStateOf("") }
-    var unreadOnly by remember(selectedAccountId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(selectedAccountId) { mutableStateOf("") }
+    var searchVisible by rememberSaveable(selectedAccountId) { mutableStateOf(false) }
+    var unreadOnly by rememberSaveable(selectedAccountId) { mutableStateOf(false) }
+    var mailboxMenu by remember(selectedAccountId) { mutableStateOf(false) }
 
     var pendingDelete by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
@@ -233,7 +237,8 @@ fun InboxScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(density.pagePadding)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -241,7 +246,7 @@ fun InboxScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .hubContainer(shape = RoundedCornerShape(28.dp))
-                    .padding(28.dp),
+                    .padding(density.cardPadding),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -279,31 +284,33 @@ fun InboxScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = density.pagePadding, end = density.pagePadding, top = 4.dp, bottom = density.pagePadding),
             verticalArrangement = Arrangement.spacedBy(density.cardSpacing),
         ) {
-            item(key = "email_account_selector", contentType = "mail_selector") {
-                val selectorScroll = rememberScrollState()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalFadingEdge(selectorScroll)
-                        .horizontalScroll(selectorScroll),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    emailAccounts.forEach { account ->
-                        ExpressiveChip(
-                            selected = account.id == selectedAccountId,
-                            onClick = { selectAccount(account.id) },
-                            label = account.title,
-                            leadingContent = {
-                                ProviderIconBadge(
-                                    presetId = account.presetId,
-                                    category = account.category,
-                                    size = 20.dp,
-                                )
-                            },
-                        )
+            if (onSelectedAccountChange == null) {
+                item(key = "email_account_selector", contentType = "mail_selector") {
+                    val selectorScroll = rememberScrollState()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalFadingEdge(selectorScroll)
+                            .horizontalScroll(selectorScroll),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        emailAccounts.forEach { account ->
+                            ExpressiveChip(
+                                selected = account.id == selectedAccountId,
+                                onClick = { selectAccount(account.id) },
+                                label = account.title,
+                                leadingContent = {
+                                    ProviderIconBadge(
+                                        presetId = account.presetId,
+                                        category = account.category,
+                                        size = 20.dp,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -319,120 +326,106 @@ fun InboxScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val hasMailProtocol = selectedPreset?.mail != null
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = selectedPreset?.name ?: selectedAccount.presetId,
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    text = selectedAccount.title,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                if (hasMailProtocol) {
+                                    Text("已加载 ${currentMailbox.items.size} 封", style = MaterialTheme.typography.labelLarge.tabularNumbers)
+                                    TextButton(
+                                        onClick = { unreadOnly = !unreadOnly },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(if (unreadOnly) "仅未读 · $unreadCount" else "未读 $unreadCount")
+                                    }
+                                } else {
+                                    Text(selectedPreset?.name ?: selectedAccount.presetId, style = MaterialTheme.typography.titleSmall)
+                                }
                             }
-                            if (selectedAccount.authType == AuthType.OAUTH2) {
-                                FilledTonalButton(
-                                    onClick = { showOAuthDialog = true },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("OAuth 授权")
+                            if (hasMailProtocol) {
+                                IconButton(onClick = {
+                                    searchVisible = !searchVisible
+                                    if (!searchVisible) searchQuery = ""
+                                }) {
+                                    Icon(
+                                        if (searchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
+                                        contentDescription = if (searchVisible) "关闭邮件搜索" else "搜索邮件",
+                                    )
+                                }
+                                IconButton(onClick = {
+                                    composeDraft = ComposeDraft(accountId = selectedAccount.id, accountTitle = selectedAccount.title)
+                                }) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "写邮件")
+                                }
+                            }
+                            Box {
+                                IconButton(onClick = { mailboxMenu = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "邮箱操作")
+                                }
+                                DropdownMenu(expanded = mailboxMenu, onDismissRequest = { mailboxMenu = false }) {
+                                    if (hasMailProtocol) {
+                                        DropdownMenuItem(
+                                            text = { Text("增量刷新") },
+                                            enabled = !isLoading,
+                                            onClick = {
+                                                mailboxMenu = false
+                                                refreshSelected()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("全量重同步") },
+                                            enabled = !isLoading,
+                                            onClick = {
+                                                mailboxMenu = false
+                                                refreshSelected(fullReload = true)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("查容量") },
+                                            enabled = !isLoading,
+                                            onClick = {
+                                                mailboxMenu = false
+                                                checkCapacity()
+                                            },
+                                        )
+                                    }
+                                    if (selectedAccount.authType == AuthType.OAUTH2) {
+                                        DropdownMenuItem(
+                                            text = { Text("OAuth 授权") },
+                                            onClick = {
+                                                mailboxMenu = false
+                                                showOAuthDialog = true
+                                            },
+                                        )
+                                    }
+                                    selectedPreset?.consoleUrl?.takeIf { it.startsWith("https://") }?.let { url ->
+                                        DropdownMenuItem(
+                                            text = { Text("网页邮箱") },
+                                            onClick = {
+                                                mailboxMenu = false
+                                                onOpenConsole(url)
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("批量导入邮箱") },
+                                        onClick = {
+                                            mailboxMenu = false
+                                            onImportMailboxes()
+                                        },
+                                    )
                                 }
                             }
                         }
-
                         if (!hasMailProtocol) {
-                            Text(
-                                text = "该邮箱采用网页独立登录 + TOTP 辅助，不支持 IMAP 收件。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Text("请通过网页邮箱收信。", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (searchVisible && hasMailProtocol) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                label = { Text("发件人或主题") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                            val consoleUrl = selectedPreset?.consoleUrl.orEmpty()
-                            if (consoleUrl.startsWith("https://")) {
-                                FilledTonalButton(
-                                    onClick = { onOpenConsole(consoleUrl) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("打开网页邮箱")
-                                }
-                            }
-                        } else {
-                            val actionScroll = rememberScrollState()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalFadingEdge(actionScroll)
-                                    .horizontalScroll(actionScroll),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AssistChip(
-                                    onClick = { refreshSelected(fullReload = false) },
-                                    enabled = !isLoading,
-                                    label = { Text("增量刷新") },
-                                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                                AssistChip(
-                                    onClick = { refreshSelected(fullReload = true) },
-                                    enabled = !isLoading,
-                                    label = { Text("全量重同步") },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                                AssistChip(
-                                    onClick = ::checkCapacity,
-                                    enabled = !isLoading,
-                                    label = { Text("查容量") },
-                                    leadingIcon = { Icon(Icons.Rounded.Storage, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                                AssistChip(
-                                    onClick = { composeDraft = ComposeDraft(accountId = selectedAccount.id, accountTitle = selectedAccount.title) },
-                                    label = { Text("写邮件") },
-                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                            }
-
-                            if (currentMailbox.items.isNotEmpty()) {
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    placeholder = { Text("搜索发件人或邮件主题", maxLines = 1) },
-                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                                        {
-                                            IconButton(onClick = { searchQuery = "" }) {
-                                                Icon(Icons.Rounded.Close, contentDescription = "清空搜索")
-                                            }
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(20.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ExpressiveChip(
-                                        selected = !unreadOnly,
-                                        onClick = { unreadOnly = false },
-                                        label = "全部 (${currentMailbox.items.size})",
-                                    )
-                                    ExpressiveChip(
-                                        selected = unreadOnly,
-                                        onClick = { unreadOnly = true },
-                                        label = "未读 ($unreadCount)",
-                                    )
-                                }
-                            }
                         }
 
                         if (isLoading) {
@@ -473,12 +466,20 @@ fun InboxScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = err,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(10.dp),
-                                )
+                                Column(Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp)) {
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                    if (hasMailProtocol) {
+                                        TextButton(
+                                            onClick = { refreshSelected(fullReload = true) },
+                                            enabled = !isLoading,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("重试") }
+                                    }
+                                }
                             }
                         }
                     }
@@ -529,9 +530,19 @@ fun InboxScreen(
                                     haptics.click()
                                     openMailDetail(header)
                                 }
-                                .padding(density.cardPadding),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = density.cardPadding, vertical = density.rowSpacing),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
+                            Text(
+                                text = header.subject.ifBlank { "（无主题）" },
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = if (header.isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -567,15 +578,6 @@ fun InboxScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Text(
-                                text = header.subject.ifBlank { "（无主题）" },
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = if (header.isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                 }
@@ -1093,7 +1095,8 @@ private fun MobileMailHtmlView(
     val textColorHex = if (darkReadMode) "#E4E6EB" else "#1A1C1E"
     val linkColorHex = if (darkReadMode) "#8AB4F8" else "#0B57D0"
     val canvasColorInt = if (darkReadMode) AndroidColor.rgb(0x16, 0x18, 0x1C) else AndroidColor.WHITE
-    val fontSizeSp = MaterialTheme.typography.bodyMedium.fontSize.value.coerceIn(13f, 20f)
+    val fontSizeSp = MaterialTheme.typography.bodyMedium.fontSize.value
+    val systemTextZoom = (LocalDensity.current.fontScale * 100).toInt()
     val wrappedHtml = remember(rawHtml, bgHex, textColorHex, linkColorHex, fontSizeSp, darkReadMode) {
         buildResponsiveMailHtml(
             rawHtml = rawHtml,
@@ -1126,6 +1129,7 @@ private fun MobileMailHtmlView(
                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         useWideViewPort = true
                         loadWithOverviewMode = true
+                        textZoom = systemTextZoom
                         builtInZoomControls = true
                         displayZoomControls = false
                         loadsImagesAutomatically = true
@@ -1198,6 +1202,7 @@ private fun MobileMailHtmlView(
             openUrlRef.set(onOpenUrl)
             mailtoRef.set(onMailto)
             webView.setBackgroundColor(canvasColorInt)
+            if (webView.settings.textZoom != systemTextZoom) webView.settings.textZoom = systemTextZoom
             val currentTag = listOf(detailKey, wrappedHtml.hashCode(), wrappedHtml.length, showRemoteImages, darkReadMode)
             if (webView.tag != currentTag) {
                 webView.settings.blockNetworkImage = !showRemoteImages
@@ -1442,7 +1447,7 @@ private fun ComposeMailDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(LocalHubDensity.current.sectionSpacing),
             ) {
                 Text(
                     text = "发件账号：${initialDraft.accountTitle}",

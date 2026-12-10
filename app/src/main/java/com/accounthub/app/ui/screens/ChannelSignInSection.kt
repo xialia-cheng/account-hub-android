@@ -2,6 +2,8 @@ package com.accounthub.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -33,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.channel.ChannelSignIn
 import com.accounthub.app.domain.channel.OAuthSpec
+import com.accounthub.app.ui.theme.LocalHubDensity
 
 /**
  * 订阅通道的登录区。
@@ -40,6 +43,7 @@ import com.accounthub.app.domain.channel.OAuthSpec
  * 三种流程共用一个组件：按 [step] 的类型分支，而不是给每个通道各写一套界面。
  * 只在通道（[Channel.of] 非空）的账号上出现。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChannelSignInSection(
     channel: Channel,
@@ -60,7 +64,7 @@ fun ChannelSignInSection(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(LocalHubDensity.current.rowSpacing),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -95,7 +99,7 @@ fun ChannelSignInSection(
 
         // 分区域：只有分了国内 / 国际的通道才显示。
         if (channel.upstream.regionBases.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { onSetRegion(null) }, enabled = region == null) {
                     Text("默认区", style = MaterialTheme.typography.labelMedium)
                 }

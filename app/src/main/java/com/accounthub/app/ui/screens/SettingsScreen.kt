@@ -1,6 +1,5 @@
 package com.accounthub.app.ui.screens
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -41,7 +39,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -60,16 +57,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.BuildConfig
+import com.accounthub.app.domain.model.Category
 import com.accounthub.app.domain.model.FontScale
 import com.accounthub.app.ui.ThemePreference
+import com.accounthub.app.ui.components.HubDisclosureRow
 import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
+import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.allImportGuideSections
 import com.accounthub.app.ui.components.asText
 import com.accounthub.app.ui.components.description
@@ -78,6 +77,7 @@ import com.accounthub.app.ui.components.errorGuideSections
 import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
+import com.accounthub.app.ui.theme.useStackedRows
 import com.accounthub.app.update.GITHUB_RELEASES_WEB_URL
 import com.accounthub.app.update.UpdateReleaseInfo
 import com.accounthub.app.update.UpdateState
@@ -102,182 +102,131 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
+    val stacked = useStackedRows()
+    var themeOpen by rememberSaveable { mutableStateOf(false) }
+    var fontsOpen by rememberSaveable { mutableStateOf(false) }
+    var updateOpen by rememberSaveable { mutableStateOf(false) }
+    var aboutOpen by rememberSaveable { mutableStateOf(false) }
+    val updateLabel = when (updateState) {
+        UpdateState.Idle -> "v${BuildConfig.VERSION_NAME}"
+        UpdateState.Checking -> "正在检查"
+        is UpdateState.UpToDate -> "已是最新"
+        is UpdateState.Available -> "可更新至 ${updateState.release.tagName}"
+        is UpdateState.Downloading -> "下载中"
+        is UpdateState.ReadyToInstall -> "待安装"
+        is UpdateState.Error -> "更新失败"
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        contentPadding = PaddingValues(start = density.pagePadding, end = density.pagePadding, top = 4.dp, bottom = density.pagePadding),
+        verticalArrangement = Arrangement.spacedBy(density.cardSpacing),
     ) {
-        item(key = "app_update_card", contentType = "settings_card") {
-            AppUpdateCard(
-                updateState = updateState,
-                hasGithubUpdateToken = hasGithubUpdateToken,
-                shape = HubShapes.staticByIndex(index = 0, size = 5),
-                onCheckUpdate = onCheckUpdate,
-                onDownloadUpdate = onDownloadUpdate,
-                onCancelUpdate = onCancelUpdate,
-                onSaveGithubToken = onSaveGithubToken,
-                onInstallApk = onInstallApk,
-                onOpenUrl = onOpenUrl,
-            )
-        }
-
-        item(key = "theme_card", contentType = "settings_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 5))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("外观主题", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        "已启用 Android 12+ Material You 动态配色与 tonal 分层容器。"
+        item(key = "appearance") {
+            SettingsPanel("外观") {
+                HubDisclosureRow("主题", theme.displayLabel(), themeOpen) { themeOpen = !themeOpen }
+                if (themeOpen) {
+                    if (stacked) {
+                        ThemePreference.entries.forEach { option ->
+                            FilterChip(selected = option == theme, onClick = { onSelectTheme(option) }, label = { Text(option.displayLabel()) })
+                        }
                     } else {
-                        "当前系统采用静态 Material 3 tonal 配色方案。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HubSegmentedControl(
-                    options = ThemePreference.entries,
-                    selected = theme,
-                    labelOf = { it.displayLabel() },
-                    onSelect = onSelectTheme,
-                    fillWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-
-        item(key = "font_scale_card", contentType = "settings_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 2, size = 5))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("字号与排版密度", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = fontScale.description(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HubSegmentedControl(
-                    options = FontScale.entries,
-                    selected = fontScale,
-                    labelOf = { it.displayLabel() },
-                    onSelect = onSelectFontScale,
-                    fillWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hubContainer(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            borderAlpha = 0.22f,
-                        )
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "实时排版预览",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Claude Code · Max 20x",
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "82%",
-                            style = MaterialTheme.typography.titleSmall.tabularNumbers.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false,
+                        HubSegmentedControl(
+                            options = ThemePreference.entries,
+                            selected = theme,
+                            labelOf = { it.displayLabel() },
+                            onSelect = onSelectTheme,
+                            fillWidth = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    LinearProgressIndicator(
-                        progress = { 0.82f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(density.quotaBarHeight)
-                            .clip(RoundedCornerShape(99.dp)),
+                }
+                HorizontalDivider()
+                HubDisclosureRow("字号", fontScale.displayLabel(), fontsOpen) { fontsOpen = !fontsOpen }
+                if (fontsOpen) {
+                    HubSegmentedControl(
+                        options = FontScale.entries,
+                        selected = fontScale,
+                        labelOf = { it.displayLabel() },
+                        onSelect = onSelectFontScale,
+                        fillWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Text(fontScale.description(), style = MaterialTheme.typography.bodySmall)
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .hubContainer(shape = RoundedCornerShape(12.dp))
+                            .padding(density.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProviderIconBadge("gmail", Category.EMAIL, size = 28.dp)
+                            Column {
+                                Text("Gmail", style = MaterialTheme.typography.titleSmall)
+                                Text("账号预览 · IMAP 已配置", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        HorizontalDivider()
+                        Text("收件箱预览", style = MaterialTheme.typography.titleSmall)
+                        Text("发件人 · 10:24", style = MaterialTheme.typography.bodySmall.tabularNumbers)
+                    }
+                }
+            }
+        }
+        item(key = "updates") {
+            SettingsPanel("更新") {
+                HubDisclosureRow("应用更新", updateLabel, updateOpen) { updateOpen = !updateOpen }
+                if (updateOpen || updateState is UpdateState.Downloading || updateState is UpdateState.ReadyToInstall) {
+                    AppUpdateCard(
+                        updateState = updateState,
+                        hasGithubUpdateToken = hasGithubUpdateToken,
+                        shape = HubShapes.standaloneCard,
+                        onCheckUpdate = onCheckUpdate,
+                        onDownloadUpdate = onDownloadUpdate,
+                        onCancelUpdate = onCancelUpdate,
+                        onSaveGithubToken = onSaveGithubToken,
+                        onInstallApk = onInstallApk,
+                        onOpenUrl = onOpenUrl,
+                    )
+                }
+            }
+        }
+        item(key = "help_and_security") {
+            SettingsPanel("帮助与安全") {
+                TextButton(
+                    onClick = onOpenTutorial,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("教程与排错")
+                }
+                HorizontalDivider()
+                HubDisclosureRow("关于账号中枢", "v${BuildConfig.VERSION_NAME}", aboutOpen) { aboutOpen = !aboutOpen }
+                if (aboutOpen) {
+                    Text("构建 ${BuildConfig.VERSION_CODE}", style = MaterialTheme.typography.bodySmall.tabularNumbers)
                     Text(
-                        text = "5小时额度（估算） · 3小时18分后重置",
-                        style = MaterialTheme.typography.bodySmall.tabularNumbers,
+                        "凭证由 Android Keystore 加密保存。网关仅监听本机。导出配置通过 POCKET_RELAY_TOKEN 引用令牌。",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
+    }
+}
 
-        item(key = "import_guide_card", contentType = "settings_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 3, size = 5))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("教程与排错", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = "邮箱导入、订阅授权、模型配置和第三方应用接入。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FilledTonalButton(
-                    onClick = onOpenTutorial,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("查看教程与错误提示")
-                }
-            }
-        }
-
-        item(key = "security_about_card", contentType = "settings_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 4, size = 5))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("安全与版本信息", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = "账号中枢 v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})（Android 原生 Material 3 Expressive）",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "• 上游凭证与本地网关令牌均经 Android Keystore AES-256-GCM 加密隔离。\n" +
-                        "• 反代网关默认关闭，开启后仅监听 127.0.0.1 回环地址并提供前台保活。\n" +
-                        "• 导出的客户端配置仅引用环境变量 POCKET_RELAY_TOKEN。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+@Composable
+private fun SettingsPanel(title: String, content: @Composable () -> Unit) {
+    val density = LocalHubDensity.current
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .hubContainer(shape = HubShapes.standaloneCard)
+            .padding(density.cardPadding),
+        verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        content()
     }
 }
 
@@ -823,7 +772,7 @@ fun AllImportGuidesDialog(
                     )
                 }
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 400.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(guides, key = { it.title }) { guide ->

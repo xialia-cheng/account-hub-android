@@ -2,14 +2,17 @@ package com.accounthub.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import com.accounthub.app.domain.mail.MailboxImportRow
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.ui.MailboxImportOutcome
+import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.util.runSuspendCatching
 import kotlinx.coroutines.launch
 
@@ -53,7 +57,7 @@ private val hideImportSecrets = VisualTransformation { input ->
     TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MailboxImportSheet(
     onPreview: suspend (String) -> List<MailboxImportRow>,
@@ -65,6 +69,7 @@ internal fun MailboxImportSheet(
 ) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
+    val density = LocalHubDensity.current
     var input by remember { mutableStateOf("") }
     var rows by remember { mutableStateOf<List<MailboxImportRow>?>(null) }
     var outcomes by remember { mutableStateOf<Map<Int, MailboxImportOutcome>>(emptyMap()) }
@@ -106,8 +111,9 @@ internal fun MailboxImportSheet(
             Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .then(if (rows == null) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(start = density.pagePadding, end = density.pagePadding, bottom = density.pagePadding),
+            verticalArrangement = Arrangement.spacedBy(density.sectionSpacing),
         ) {
             Text("批量导入邮箱", style = MaterialTheme.typography.titleLarge)
             if (rows == null) {
@@ -127,7 +133,7 @@ internal fun MailboxImportSheet(
                     visualTransformation = hideImportSecrets,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         enabled = input.isNotBlank() && !busy,
                         onClick = {
@@ -196,7 +202,7 @@ internal fun MailboxImportSheet(
                                         TextButton(onClick = { onOpenInbox(account) }) { Text("打开收件箱") }
                                     }
                                 } else if (result.canRetry) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         TextButton(onClick = { importRows(listOf(row)) }) { Text("重试") }
                                         if (row.refreshToken != null) {
                                             TextButton(onClick = { importRows(listOf(row), addressesOnly = true) }) {
@@ -209,7 +215,7 @@ internal fun MailboxImportSheet(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!started) {
                         Button(
                             onClick = { importRows(batch.filter { it.issue == null }) },

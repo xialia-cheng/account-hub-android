@@ -2,6 +2,7 @@ package com.accounthub.app.ui.screens
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,30 +19,25 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.MailOutline
-import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.Radar
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.data.preset.ProviderPreset
 import com.accounthub.app.domain.adapter.QuotaProbeResult
+import com.accounthub.app.domain.channel.ChannelSignIn
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.BillingProbe
@@ -79,9 +77,7 @@ import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayRoute
 import com.accounthub.app.ui.AccountHubUiState
 import com.accounthub.app.ui.components.ExpressiveChip
-import com.accounthub.app.ui.components.ExpressiveLoadingBadge
 import com.accounthub.app.ui.components.HubMotion
-import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.displayLabel
@@ -93,6 +89,7 @@ import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
+import com.accounthub.app.ui.theme.useStackedRows
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -120,6 +117,7 @@ fun AccountsScreen(
     val density = LocalHubDensity.current
     val haptics = rememberHubHaptics()
     var pendingDelete by remember { mutableStateOf<Account?>(null) }
+    var groupingMenu by remember { mutableStateOf(false) }
     val isSegmentedGroups = state.groupBy != GroupBy.NONE
 
     val groupedAccounts = remember(state.accounts, state.groupBy) {
@@ -149,10 +147,10 @@ fun AccountsScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
+            start = density.pagePadding,
+            end = density.pagePadding,
             top = 4.dp,
-            bottom = 96.dp,
+            bottom = density.pagePadding,
         ),
         verticalArrangement = Arrangement.spacedBy(if (isSegmentedGroups) 3.dp else density.cardSpacing),
     ) {
@@ -220,20 +218,35 @@ fun AccountsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val count = if (hasActiveFilter) "${state.accounts.size} / ${state.allAccounts.size} 个账号" else "${state.accounts.size} 个账号"
                 Text(
-                    text = "共 ${state.accounts.size} 个账号",
+                    count,
                     style = MaterialTheme.typography.labelLarge.tabularNumbers,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                HubSegmentedControl(
-                    options = GroupBy.entries,
-                    selected = state.groupBy,
-                    labelOf = { it.displayLabel() },
-                    onSelect = onSelectGrouping,
-                )
+                Box {
+                    TextButton(onClick = { groupingMenu = true }) { Text(state.groupBy.displayLabel()) }
+                    DropdownMenu(expanded = groupingMenu, onDismissRequest = { groupingMenu = false }) {
+                        GroupBy.entries.forEach { grouping ->
+                            DropdownMenuItem(
+                                text = { Text(grouping.displayLabel()) },
+                                leadingIcon = if (grouping == state.groupBy) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = "当前分组") }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    groupingMenu = false
+                                    onSelectGrouping(grouping)
+                                },
+                            )
+                        }
+                    }
+                }
+                if (state.allAccounts.isNotEmpty()) {
+                    IconButton(onClick = onAddAccount) { Icon(Icons.Rounded.Add, contentDescription = "添加账号") }
+                }
             }
         }
 
@@ -292,6 +305,7 @@ fun AccountsScreen(
                         probeResult = state.quotaResults[account.id],
                         probeError = state.probeErrors[account.id],
                         hasCredentials = state.credentialPresence[account.id] ?: false,
+                        verification = (state.channelSignIn[account.id] as? ChannelSignIn.Done)?.verification,
                         nowMs = state.clockNowMs,
                         isProbing = account.id in state.probingAccountIds,
                         discoverOnRetry = state.lastProbeDiscoverModels[account.id] == true,
@@ -358,6 +372,7 @@ private fun AccountCard(
     probeResult: QuotaProbeResult?,
     probeError: String?,
     hasCredentials: Boolean,
+    verification: ChannelSignIn.Verification?,
     nowMs: Long,
     isProbing: Boolean,
     discoverOnRetry: Boolean,
@@ -400,6 +415,63 @@ private fun AccountCard(
             )
         )
     val emailProtocolReady = isEmailAccount && hasCredentials && preset?.mail != null
+    var expanded by rememberSaveable(account.id) { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val balances = probeResult?.balances.orEmpty()
+    val evidence = probeResult?.routeEvidence.orEmpty()
+    val supportsInbox = isEmailAccount && preset?.mail != null
+    val supportsModelRead = canDiscoverModels && (channel != null || account.billingProbeType != BillingProbe.AUTO)
+    val supportsTotp = account.authType == AuthType.WEB_TOTP && hasCredentials && !isChannelAccount
+    val consoleUrl = preset?.consoleUrl.orEmpty()
+    val modelAction = if (isChannelAccount) "刷新模型" else "探测模型"
+    val primary = when {
+        supportsInbox -> "打开收件箱"
+        probeError != null -> "重试"
+        needsCredentials -> "编辑"
+        canLiveProbe -> "查额"
+        supportsModelRead -> modelAction
+        supportsTotp -> "验证码"
+        supportsManualQuota -> "记额度"
+        else -> "编辑"
+    }
+    val primaryAction: () -> Unit = when {
+        supportsInbox -> onOpenMailbox
+        probeError != null -> {
+            { onProbe(discoverOnRetry) }
+        }
+        needsCredentials -> onEdit
+        canLiveProbe -> {
+            { onProbe(false) }
+        }
+        supportsModelRead -> {
+            { onProbe(true) }
+        }
+        supportsTotp -> onOpenTotp
+        supportsManualQuota -> onRecordManualQuota
+        else -> onEdit
+    }
+    val summary = buildList {
+        if (isProbing) add("正在检查")
+        if (needsCredentials) add("未配置凭证")
+        if (isChannelAccount && hasCredentials) {
+            when (verification) {
+                ChannelSignIn.Verification.Passed -> add("验证通过")
+                is ChannelSignIn.Verification.Failed -> add("调用验证失败")
+                else -> add("已保存凭证")
+            }
+        }
+        if (emailProtocolReady) add(if (account.authType == AuthType.OAUTH2) "OAuth 已配置" else "IMAP 已配置")
+        if (account.relayEnabled) add("反代 · ${account.enabledRoutes.joinToString("/") { it.displayLabel() }.ifBlank { "未选协议" }}")
+        if (probeError != null) {
+            add("检查失败")
+        } else {
+            balances.firstOrNull()?.let { add(formatBalance(it)) }
+            account.quotas.firstOrNull()?.let { add("${it.label} ${formatQuotaMetric(it)}") }
+            if (probeResult?.isModelListAvailable == true) add("${probeResult.modelIds.size} 个模型")
+        }
+        if (isEmpty() && canLiveProbe) add("待查额")
+        if (isEmpty() && supportsModelRead) add("待验证模型")
+    }.joinToString(" · ")
 
     Column(
         modifier = modifier
@@ -410,382 +482,316 @@ private fun AccountCard(
         verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ProviderIconBadge(
-                presetId = account.presetId,
-                category = account.category,
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            Row(
+                modifier = Modifier.weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clickable(onClickLabel = if (expanded) "收起账号详情" else "展开账号详情") { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                ProviderIconBadge(presetId = account.presetId, category = account.category)
+                Column(Modifier.weight(1f)) {
+                    Text(providerName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (account.title != providerName) {
+                        Text(
+                            account.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = "账号更多操作") }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    fun invoke(action: () -> Unit) {
+                        menuOpen = false
+                        action()
+                    }
+                    DropdownMenuItem(text = { Text("编辑账号") }, onClick = { invoke(onEdit) })
+                    if (isEmailAccount) DropdownMenuItem(text = { Text("复制地址") }, onClick = { invoke(onCopyEmail) })
+                    if (canLiveProbe && primary != "查额") {
+                        DropdownMenuItem(text = { Text("查额") }, enabled = !isProbing, onClick = { invoke { onProbe(false) } })
+                    }
+                    if (supportsModelRead && primary != modelAction) {
+                        DropdownMenuItem(text = { Text(modelAction) }, enabled = !isProbing, onClick = { invoke { onProbe(true) } })
+                    }
+                    if (supportsManualQuota && primary != "记额度") {
+                        DropdownMenuItem(text = { Text("记额度") }, onClick = { invoke(onRecordManualQuota) })
+                    }
+                    if (supportsTotp && primary != "验证码") {
+                        DropdownMenuItem(text = { Text("验证码") }, onClick = { invoke(onOpenTotp) })
+                    }
+                    if (consoleUrl.startsWith("https://")) {
+                        DropdownMenuItem(text = { Text(if (isEmailAccount) "网页邮箱" else "控制台") }, onClick = { invoke { onOpenConsole(consoleUrl) } })
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("删除账号", color = MaterialTheme.colorScheme.error) },
+                        onClick = { invoke(onDelete) },
+                    )
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = summary.ifBlank { account.planTier.ifBlank { "已添加" } },
+                style = MaterialTheme.typography.bodySmall.tabularNumbers,
+                color = if (probeError != null || verification is ChannelSignIn.Verification.Failed) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                enabled = !isProbing || supportsInbox,
+                onClick = primaryAction,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(primary) }
+        }
+        if (isProbing) LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (!expanded && evidence.isNotEmpty() && account.upstreamRoutes != evidence.keys) {
+            TextButton(onClick = { expanded = true }) { Text("查看发现的上游协议") }
+        }
+        if (expanded) {
+            HorizontalDivider()
+            if (account.planTier.isNotBlank() || account.customGroup.isNotBlank() || account.relayEnabled || needsCredentials || emailProtocolReady) {
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (account.planTier.isNotBlank()) {
+                        MetaPill(account.planTier, MaterialTheme.colorScheme.surfaceContainerHigh)
+                    }
+                    if (emailProtocolReady) {
+                        MetaPill(
+                            text = if (account.authType == AuthType.OAUTH2) "OAuth 已配置" else "IMAP / SMTP 已配置",
+                            container = MaterialTheme.colorScheme.secondaryContainer,
+                            content = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    if (account.customGroup.isNotBlank()) {
+                        MetaPill(text = "分组 · ${account.customGroup}", container = MaterialTheme.colorScheme.surfaceContainerHigh)
+                    }
+                    if (account.relayEnabled) {
+                        val routesText = account.enabledRoutes.joinToString("/") { it.displayLabel() }.ifBlank { "未选协议" }
+                        MetaPill(
+                            text = "反代 · $routesText",
+                            container = MaterialTheme.colorScheme.tertiaryContainer,
+                            content = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                    if (needsCredentials) {
+                        MetaPill(
+                            text = "未配置凭证",
+                            container = MaterialTheme.colorScheme.errorContainer,
+                            content = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+            }
+
+            if (account.customNote.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = providerName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        text = account.customNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     )
-                    if (account.planTier.isNotBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.widthIn(max = 140.dp),
+                }
+            }
+
+            if (probeError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "查额失败：$probeError",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { onProbe(discoverOnRetry) }) {
+                            Text("重试")
+                        }
+                    }
+                }
+            }
+
+            if (balances.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = account.planTier,
+                                text = "账户余额（实时）",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = balances.joinToString(" · ") { formatBalance(it) },
+                                style = MaterialTheme.typography.titleMedium.tabularNumbers,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onEstimateBalance,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.Rounded.Calculate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "余额折算",
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
-                Text(
-                    text = account.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
-            if (isProbing) {
-                ExpressiveLoadingBadge(size = 36.dp)
-            } else {
-                Row {
-                    IconButton(onClick = onEdit) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "编辑账号",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "删除账号",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+
+            if (account.quotas.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(density.rowSpacing)) {
+                    account.quotas.forEach { window ->
+                        QuotaWindowRow(window = window, nowMs = nowMs)
                     }
                 }
-            }
-        }
-
-        if (account.customGroup.isNotBlank() || account.relayEnabled || needsCredentials || emailProtocolReady) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (emailProtocolReady) {
-                    MetaPill(
-                        text = if (account.authType == AuthType.OAUTH2) "OAuth 2.0 就绪" else "IMAP / SMTP 已配置",
-                        container = MaterialTheme.colorScheme.secondaryContainer,
-                        content = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
+            } else if (balances.isEmpty() && !isEmailAccount) {
+                val hint = when {
+                    needsCredentials -> "凭证缺失，点击「更多 → 编辑账号」补齐 API Key 或授权凭据后再测活"
+                    probeResult != null && probeResult.source == BillingProbe.LOCAL -> "该平台未提供实时查额数据，可按需手动记录台账"
+                    account.billingProbeType == BillingProbe.LOCAL && !preset?.quotas.isNullOrEmpty() ->
+                        "待记录：点击「记额度」录入当前周期余量"
+                    canLiveProbe && account.lastCheckedAt == 0L -> "待检查：点击「测活查额」获取最新余额或额度窗口"
+                    canDiscoverModels && account.lastCheckedAt == 0L -> "待测活：点击「探测模型/协议」验证密钥连通性与可用模型"
+                    account.authType == AuthType.WEB_TOTP -> "网页订阅账号：可按需点击「记额度」记录订阅周期余量"
+                    else -> "暂未记录额度，可按需点击「记额度」手动维护"
                 }
-                if (account.customGroup.isNotBlank()) {
-                    MetaPill(text = "分组 · ${account.customGroup}", container = MaterialTheme.colorScheme.surfaceContainerHigh)
-                }
-                if (account.relayEnabled) {
-                    val routesText = account.enabledRoutes.joinToString("/") { it.displayLabel() }.ifBlank { "未选协议" }
-                    MetaPill(
-                        text = "反代 · $routesText",
-                        container = MaterialTheme.colorScheme.tertiaryContainer,
-                        content = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                }
-                if (needsCredentials) {
-                    MetaPill(
-                        text = "未配置凭证",
-                        container = MaterialTheme.colorScheme.errorContainer,
-                        content = MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                }
-            }
-        }
-
-        if (account.customNote.isNotBlank()) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
                 Text(
-                    text = account.customNote,
+                    text = hint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             }
-        }
 
-        if (isProbing) {
-            LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-
-        if (probeError != null) {
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
+            if (probeResult != null && probeResult.isModelListAvailable) {
+                val preview = probeResult.modelIds.joinToString("、")
+                SelectionContainer {
                     Text(
-                        text = "查额失败：$probeError",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f),
+                        text = if (preview.isEmpty()) "上游未返回可用模型" else "已发现模型：$preview",
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TextButton(onClick = { onProbe(discoverOnRetry) }) {
-                        Text("重试")
-                    }
                 }
             }
-        }
 
-        val balances = probeResult?.balances.orEmpty()
-        if (balances.isNotEmpty()) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (evidence.isNotEmpty()) {
+                val discoveredRoutes = evidence.keys
+                val alreadyApplied = account.upstreamRoutes == discoveredRoutes
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Route,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                text = "探测到上游原生协议",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
                         Text(
-                            text = "账户余额（实时）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = balances.joinToString(" · ") { formatBalance(it) },
-                            style = MaterialTheme.typography.titleMedium.tabularNumbers,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = onEstimateBalance,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(Icons.Rounded.Calculate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "余额折算",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (account.quotas.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(density.rowSpacing)) {
-                account.quotas.forEach { window ->
-                    QuotaWindowRow(window = window, nowMs = nowMs)
-                }
-            }
-        } else if (balances.isEmpty() && !isEmailAccount) {
-            val hint = when {
-                needsCredentials -> "凭证缺失，点击右上角编辑补齐 API Key 或授权凭据后再测活"
-                probeResult != null && probeResult.source == BillingProbe.LOCAL -> "该平台未提供实时查额数据，可按需手动记录台账"
-                account.billingProbeType == BillingProbe.LOCAL && !preset?.quotas.isNullOrEmpty() ->
-                    "待记录：点击「记额度」录入当前周期余量"
-                canLiveProbe && account.lastCheckedAt == 0L -> "待检查：点击「测活查额」获取最新余额或额度窗口"
-                canDiscoverModels && account.lastCheckedAt == 0L -> "待测活：点击「探测模型/协议」验证密钥连通性与可用模型"
-                account.authType == AuthType.WEB_TOTP -> "网页订阅账号：可按需点击「记额度」记录订阅周期余量"
-                else -> "暂未记录额度，可按需点击「记额度」手动维护"
-            }
-            Text(
-                text = hint,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        if (probeResult != null && probeResult.isModelListAvailable) {
-            val preview = probeResult.modelIds.take(4).joinToString("、")
-            val suffix = if (probeResult.modelIds.size > 4) " 等 ${probeResult.modelIds.size} 个模型" else ""
-            Text(
-                text = if (preview.isEmpty()) "上游未返回可用模型" else "已发现模型：$preview$suffix",
-                style = MaterialTheme.typography.bodySmall.tabularNumbers,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        val evidence = probeResult?.routeEvidence.orEmpty()
-        if (evidence.isNotEmpty()) {
-            val discoveredRoutes = evidence.keys
-            val alreadyApplied = account.upstreamRoutes == discoveredRoutes
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Route,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Text(
-                            text = "探测到上游原生协议",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = evidence.entries.joinToString(" · ") { (route, source) ->
+                                "${route.displayLabel()} (${source.displayLabel()})"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
-                    }
-                    Text(
-                        text = evidence.entries.joinToString(" · ") { (route, source) ->
-                            "${route.displayLabel()} (${source.displayLabel()})"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        if (alreadyApplied) {
-                            Text(
-                                text = "已写入上游协议",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        } else {
-                            FilledTonalButton(
-                                onClick = { onApplyDiscoveredRoutes(discoveredRoutes) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("确认写入上游协议")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            if (alreadyApplied) {
+                                Text(
+                                    text = "已写入上游协议",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { onApplyDiscoveredRoutes(discoveredRoutes) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("确认写入上游协议")
+                                }
                             }
                         }
                     }
                 }
             }
         }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (isEmailAccount && preset?.mail != null) {
-                AssistChip(
-                    onClick = onOpenMailbox,
-                    label = { Text("打开收件箱") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.MailOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                )
-            }
-            if (isEmailAccount) {
-                AssistChip(
-                    onClick = onCopyEmail,
-                    label = { Text("复制地址") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                )
-            }
-            if (canLiveProbe) {
-                AssistChip(
-                    onClick = { onProbe(false) },
-                    enabled = !isProbing,
-                    label = { Text("测活查额") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                )
-            }
-            if (canDiscoverModels && account.billingProbeType != BillingProbe.AUTO) {
-                AssistChip(
-                    onClick = { onProbe(true) },
-                    enabled = !isProbing,
-                    label = { Text(if (channel != null) "刷新模型" else "探测模型/协议") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                )
-            }
-            if (supportsManualQuota) {
-                AssistChip(
-                    onClick = onRecordManualQuota,
-                    label = { Text("记额度") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                )
-            }
-            if (account.authType == AuthType.WEB_TOTP && hasCredentials && !isChannelAccount) {
-                AssistChip(
-                    onClick = onOpenTotp,
-                    label = { Text("验证码") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                )
-            }
-            val consoleUrl = preset?.consoleUrl.orEmpty()
-            if (consoleUrl.startsWith("https://")) {
-                AssistChip(
-                    onClick = { onOpenConsole(consoleUrl) },
-                    label = { Text(if (isEmailAccount) "网页邮箱" else "控制台") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                )
-            }
-        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuotaWindowRow(window: QuotaWindow, nowMs: Long) {
     val density = LocalHubDensity.current
+    val stacked = useStackedRows()
     val animatedProgress by animateFloatAsState(
         targetValue = (window.percent.coerceIn(0, 100)) / 100f,
         animationSpec = HubMotion.springySpec(),
@@ -802,21 +808,21 @@ private fun QuotaWindowRow(window: QuotaWindow, nowMs: Long) {
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f),
+                modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
             ) {
                 Text(
                     text = window.label,
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = if (stacked) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
@@ -846,8 +852,7 @@ private fun QuotaWindowRow(window: QuotaWindow, nowMs: Long) {
                 text = formatQuotaMetric(window),
                 style = MaterialTheme.typography.labelLarge.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
                 color = indicatorColor,
-                maxLines = 1,
-                softWrap = false,
+                modifier = if (stacked) Modifier.fillMaxWidth() else Modifier,
             )
         }
         LinearProgressIndicator(
