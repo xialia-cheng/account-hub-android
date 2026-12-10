@@ -100,7 +100,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Run connectedDebugAndroidTest & capture UI screenshot
+      - name: Run Android instrumented tests and collect layout screenshots
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -108,16 +108,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: |
-            adb shell wm size 1080x2280
-            adb shell wm density 400
-            mkdir -p emulator-screenshots
-            if [ -d "$RUNNER_TEMP/account-hub-before" ]; then ./gradlew --no-daemon -p "$RUNNER_TEMP/account-hub-before" :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class='com.accounthub.app.CompactUiSmokeTest#captureDefaultInboxForComparison' && adb exec-out run-as com.accounthub.app cat files/layout-screenshots/inbox-360-default.png > emulator-screenshots/before-inbox-360-default.png && adb shell run-as com.accounthub.app rm files/layout-screenshots/inbox-360-default.png; fi
-            ./gradlew --no-daemon :app:connectedDebugAndroidTest :app:installDebug
-            adb shell am start -W -n com.accounthub.app/.ui.MainActivity
-            sleep 4
-            adb exec-out screencap -p > emulator-screenshots/accounts-home.png
-            adb exec-out run-as com.accounthub.app tar -cf - files/layout-screenshots | tar -xf - -C emulator-screenshots --strip-components=2
+          script: bash scripts/emulator-layout-check.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

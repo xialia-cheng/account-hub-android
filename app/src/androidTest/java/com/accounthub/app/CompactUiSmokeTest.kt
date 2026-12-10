@@ -330,9 +330,11 @@ class CompactUiSmokeTest {
 
     private fun UiAutomation.captureFixture(app: AccountHubApplication, name: String) {
         val directory = File(app.filesDir, "layout-screenshots").apply { mkdirs() }
-        val bitmap = takeScreenshot() ?: return
-        File(directory, name).outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-        bitmap.recycle()
+        val image = File(directory, name)
+        ParcelFileDescriptor.AutoCloseInputStream(executeShellCommand("screencap -p")).use { input ->
+            image.outputStream().use { output -> input.copyTo(output) }
+        }
+        assertTrue("Empty screenshot: $name", image.length() > 32)
     }
 
     private fun UiAutomation.bounds(label: String, clickable: Boolean = false, matchPart: Boolean = false): Rect {
