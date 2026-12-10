@@ -81,6 +81,7 @@ import com.accounthub.app.domain.model.Category
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.CustomBillingProbe
 import com.accounthub.app.domain.model.RelayRoute
+import com.accounthub.app.ui.components.AdaptivePair
 import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.asText
@@ -89,9 +90,10 @@ import com.accounthub.app.ui.components.extractTotpSecret
 import com.accounthub.app.ui.components.guideForPreset
 import com.accounthub.app.ui.components.horizontalFadingEdge
 import com.accounthub.app.ui.components.hubContainer
+import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.components.sanitizeAppPassword
+import com.accounthub.app.ui.components.scaledFieldMinimum
 import com.accounthub.app.ui.theme.LocalHubDensity
-import com.accounthub.app.ui.theme.useStackedRows
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -312,7 +314,6 @@ fun AccountEditorSheet(
 
     val isPresetPicker = !isEditing && selectedPreset == null
     val density = LocalHubDensity.current
-    val stacked = useStackedRows()
     val formScroll = rememberScrollState()
 
     ModalBottomSheet(
@@ -621,16 +622,16 @@ fun AccountEditorSheet(
                     val supportsOAuthSwitch = activeCategory == Category.EMAIL &&
                         (activePreset?.id in setOf("gmail", "outlook") || activeAuthType == AuthType.OAUTH2)
                     if (supportsOAuthSwitch) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             FilterChip(
                                 selected = activeAuthType == AuthType.IMAP_APP_PASSWORD,
                                 onClick = { selectedAuthType = AuthType.IMAP_APP_PASSWORD },
-                                label = { Text("应用密码 / 授权码", maxLines = 1, softWrap = false) },
+                                label = { Text("应用密码 / 授权码") },
                             )
                             FilterChip(
                                 selected = activeAuthType == AuthType.OAUTH2,
                                 onClick = { selectedAuthType = AuthType.OAUTH2 },
-                                label = { Text("OAuth 2.0", maxLines = 1, softWrap = false) },
+                                label = { Text("OAuth 2.0") },
                             )
                         }
                     }
@@ -933,26 +934,28 @@ fun AccountEditorSheet(
                         exit = shrinkVertically() + fadeOut(),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(density.rowSpacing),
-                                verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
-                            ) {
-                                OutlinedTextField(
-                                    value = customGroup,
-                                    onValueChange = { customGroup = it },
-                                    label = { Text("自定义分组", maxLines = 1) },
-                                    singleLine = true,
-                                    modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
-                                )
-                                OutlinedTextField(
-                                    value = customNote,
-                                    onValueChange = { customNote = it },
-                                    label = { Text("自定义备注", maxLines = 1) },
-                                    singleLine = true,
-                                    modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
-                                )
-                            }
+                            AdaptivePair(
+                                minimumCellWidth = scaledFieldMinimum(),
+                                gap = density.rowSpacing,
+                                first = { cell ->
+                                    OutlinedTextField(
+                                        value = customGroup,
+                                        onValueChange = { customGroup = it },
+                                        label = { Text("自定义分组", maxLines = 1) },
+                                        singleLine = true,
+                                        modifier = cell,
+                                    )
+                                },
+                                second = { cell ->
+                                    OutlinedTextField(
+                                        value = customNote,
+                                        onValueChange = { customNote = it },
+                                        label = { Text("自定义备注", maxLines = 1) },
+                                        singleLine = true,
+                                        modifier = cell,
+                                    )
+                                },
+                            )
 
                             if (activeCategory == Category.EMAIL) {
                                 OutlinedTextField(
@@ -1017,25 +1020,27 @@ fun AccountEditorSheet(
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            OutlinedTextField(
-                                                value = customLimitPtr,
-                                                onValueChange = { customLimitPtr = it },
-                                                label = { Text("限额 Pointer", maxLines = 1) },
-                                                singleLine = true,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            OutlinedTextField(
-                                                value = customCurrency,
-                                                onValueChange = { customCurrency = it.uppercase() },
-                                                label = { Text("币种", maxLines = 1) },
-                                                singleLine = true,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
+                                        AdaptivePair(
+                                            minimumCellWidth = scaledFieldMinimum(),
+                                            first = { cell ->
+                                                OutlinedTextField(
+                                                    value = customLimitPtr,
+                                                    onValueChange = { customLimitPtr = it },
+                                                    label = { Text("限额 Pointer", maxLines = 1) },
+                                                    singleLine = true,
+                                                    modifier = cell,
+                                                )
+                                            },
+                                            second = { cell ->
+                                                OutlinedTextField(
+                                                    value = customCurrency,
+                                                    onValueChange = { customCurrency = it.uppercase() },
+                                                    label = { Text("币种", maxLines = 1) },
+                                                    singleLine = true,
+                                                    modifier = cell,
+                                                )
+                                            },
+                                        )
                                         OutlinedTextField(
                                             value = customResetPtr,
                                             onValueChange = { customResetPtr = it },
@@ -1102,27 +1107,29 @@ fun AccountEditorSheet(
                                         }
                                     }
 
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(density.rowSpacing),
-                                        verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
-                                    ) {
-                                        OutlinedTextField(
-                                            value = poolIdsText,
-                                            onValueChange = { poolIdsText = it },
-                                            label = { Text("调度池", maxLines = 1) },
-                                            singleLine = true,
-                                            modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
-                                        )
-                                        OutlinedTextField(
-                                            value = concurrencyText,
-                                            onValueChange = { concurrencyText = it.filter(Char::isDigit) },
-                                            label = { Text("并发上限", maxLines = 1) },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
-                                        )
-                                    }
+                                    AdaptivePair(
+                                        minimumCellWidth = scaledFieldMinimum(),
+                                        gap = density.rowSpacing,
+                                        first = { cell ->
+                                            OutlinedTextField(
+                                                value = poolIdsText,
+                                                onValueChange = { poolIdsText = it },
+                                                label = { Text("调度池", maxLines = 1) },
+                                                singleLine = true,
+                                                modifier = cell,
+                                            )
+                                        },
+                                        second = { cell ->
+                                            OutlinedTextField(
+                                                value = concurrencyText,
+                                                onValueChange = { concurrencyText = it.filter(Char::isDigit) },
+                                                label = { Text("并发上限", maxLines = 1) },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                modifier = cell,
+                                            )
+                                        },
+                                    )
 
                                     OutlinedTextField(
                                         value = modelAliasesText,
@@ -1172,233 +1179,231 @@ fun AccountEditorSheet(
                             }
                         }
                     }
-                }
-
-                validationError?.let { error ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Box(Modifier.heightIn(max = 88.dp).verticalScroll(rememberScrollState()).padding(start = density.cardPadding)) {
-                            CopyableAccountText("保存错误", error, onCopyText, color = MaterialTheme.colorScheme.onErrorContainer)
+                    validationError?.let { error ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Box(Modifier.padding(start = density.cardPadding)) {
+                                CopyableAccountText("保存错误", error, onCopyText, color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
                         }
                     }
                 }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = density.rowSpacing),
-                    horizontalArrangement = Arrangement.spacedBy(density.rowSpacing),
-                ) {
-                    OutlinedButton(
-                        enabled = !saving,
-                        onClick = ::dismissAndCleanup,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text("取消", maxLines = 1, softWrap = false)
-                    }
-                    Button(
-                        enabled = !saving,
-                        onClick = {
-                            val trimmedTitle = title.trim()
-                            // 通道账号名字可以留空：默认用通道名，省掉一个必填项。
-                            val resolvedTitle = trimmedTitle.ifBlank { channel?.displayName.orEmpty() }
-                            if (resolvedTitle.isEmpty()) {
-                                validationError = if (activeCategory == Category.EMAIL) "请填写邮箱地址" else "请填写账号名称或邮箱"
-                                return@Button
-                            }
-                            val trimmedBaseUrl = baseUrl.trim()
-                            if (needsCustomBaseUrl && trimmedBaseUrl.isEmpty()) {
-                                validationError = "请填写 HTTPS API Base URL"
-                                return@Button
-                            }
-                            if (trimmedBaseUrl.isNotEmpty()) {
-                                val parsed = trimmedBaseUrl.toHttpUrlOrNull()
-                                if (parsed == null || !parsed.isHttps || parsed.username.isNotEmpty() ||
-                                    parsed.password.isNotEmpty() || parsed.query != null || parsed.fragment != null
-                                ) {
-                                    validationError = "API Base URL 必须为合法的 HTTPS 地址，且不能包含查询参数或锚点"
-                                    return@Button
-                                }
-                            }
-                            val trimmedApiKey = apiKey.trim().ifBlank { null }
-                            if (isApiAccount &&
-                                trimmedApiKey != null &&
-                                !com.accounthub.app.util.isValidHeaderSecret(trimmedApiKey)
-                            ) {
-                                validationError = "API Key 包含非法字符或换行，请重新粘贴"
-                                return@Button
-                            }
-                            val parsedConcurrency = concurrencyText.toIntOrNull()?.takeIf { it > 0 } ?: run {
-                                validationError = "并发上限需为大于 0 的整数"
-                                return@Button
-                            }
-                            val parsedPools = poolIdsText.split(',')
-                                .map(String::trim)
-                                .filter(String::isNotEmpty)
-                                .toSet()
-                            if (relayEnabled && parsedPools.isEmpty()) {
-                                validationError = "开启反代时至少需要一个调度池（例如 default）"
-                                return@Button
-                            }
-                            val customProbe = if (billingProbe == BillingProbe.CUSTOM) {
-                                val path = customPath.trim()
-                                val remaining = customRemainingPtr.trim()
-                                val limit = customLimitPtr.trim().ifBlank { null }
-                                val reset = customResetPtr.trim().ifBlank { null }
-                                val currency = customCurrency.trim().uppercase().ifBlank { null }
-                                if (!path.startsWith('/') || path.endsWith('/')) {
-                                    validationError = "自定义查额路径需以 / 开头且不能以 / 结尾"
-                                    return@Button
-                                }
-                                if (!remaining.startsWith('/')) {
-                                    validationError = "剩余量 JSON Pointer 需以 / 开头"
-                                    return@Button
-                                }
-                                if (currency == null && limit == null) {
-                                    validationError = "自定义查额需至少填写币种或限额 Pointer"
-                                    return@Button
-                                }
-                                if (currency != null && !currency.matches(Regex("[A-Z]{3}"))) {
-                                    validationError = "币种需为 3 位大写字母（如 USD、CNY）"
-                                    return@Button
-                                }
-                                if (reset != null && limit == null) {
-                                    validationError = "填写重置时间 Pointer 时必须同时填写限额 Pointer"
-                                    return@Button
-                                }
-                                CustomBillingProbe(
-                                    path = path,
-                                    remainingPointer = remaining,
-                                    currency = currency,
-                                    limitPointer = limit,
-                                    resetAtPointer = reset,
-                                )
-                            } else {
-                                null
-                            }
-
-                            val cleanedPassword = sanitizeAppPassword(password).ifBlank { null }
-                            val cleanedTotp = extractTotpSecret(totpSecret).ifBlank { null }
-                            val scopedTotp = cleanedTotp.takeIf { activeAuthType == AuthType.WEB_TOTP && channel == null }
-                            if (scopedTotp != null &&
-                                runCatching {
-                                    com.accounthub.app.domain.adapter.TotpGenerator.generate(scopedTotp, 0L)
-                                }.isFailure
-                            ) {
-                                validationError = "2FA / TOTP 密钥不是有效的 Base32 格式"
-                                return@Button
-                            }
-
-                            val aliases = modelAliasesText.lineSequence()
-                                .map(String::trim)
-                                .filter { '=' in it }
-                                .mapNotNull { line ->
-                                    val idx = line.indexOf('=')
-                                    val k = line.substring(0, idx).trim()
-                                    val v = line.substring(idx + 1).trim()
-                                    if (k.isNotEmpty() && v.isNotEmpty()) k to v else null
-                                }
-                                .toMap()
-
-                            // 登录时已经造过草稿就复用它，避免同一通道建出两个账号。
-                            val baseAccount = editingAccount ?: draftAccount ?: onNewAccount(
-                                requireNotNull(activePreset),
-                                resolvedTitle,
-                            )
-                            val updatedAccount = baseAccount.copy(
-                                title = resolvedTitle,
-                                authType = activeAuthType,
-                                planTier = planTier.trim(),
-                                customGroup = customGroup.trim(),
-                                customNote = customNote.trim(),
-                                baseUrl = trimmedBaseUrl,
-                                billingProbeType = billingProbe,
-                                customBillingProbe = customProbe,
-                                relayEnabled = relayEnabled,
-                                poolIds = parsedPools.ifEmpty { setOf("default") },
-                                enabledRoutes = enabledRoutes,
-                                upstreamRoutes = upstreamRoutes,
-                                modelAliases = aliases,
-                                concurrencyLimit = parsedConcurrency,
-                                requestType = requestType,
-                                http400TriggersCooldown = http400Cooldown,
-                            )
-
-                            // For email accounts, auto-use the entered email address as IMAP username only when safe.
-                            val resolvedUsername = when {
-                                customUsername.isNotBlank() -> customUsername.trim()
-                                activeCategory == Category.EMAIL && (
-                                    !isEditing ||
-                                        (trimmedTitle.isNotEmpty() && trimmedTitle != editingAccount?.title && '@' in trimmedTitle) ||
-                                        ('@' in resolvedTitle && (password.isNotBlank() || oauthClientId.isNotBlank()))
-                                    ) -> resolvedTitle
-                                else -> null
-                            }
-                            val trimmedOAuthClientId = oauthClientId.trim().ifBlank { null }
-                            val scopedApiKey = trimmedApiKey.takeIf { isApiAccount }
-                            val scopedUsername = resolvedUsername.takeIf {
-                                activeAuthType == AuthType.IMAP_APP_PASSWORD ||
-                                    (activeAuthType == AuthType.OAUTH2 && activeCategory == Category.EMAIL)
-                            }
-                            val scopedPassword = cleanedPassword.takeIf { activeAuthType == AuthType.IMAP_APP_PASSWORD }
-                            val scopedOAuthClientId = trimmedOAuthClientId.takeIf { activeAuthType == AuthType.OAUTH2 }
-                            val hasAnyCredentialInput = listOf(
-                                scopedApiKey.orEmpty(),
-                                scopedUsername.orEmpty(),
-                                scopedPassword.orEmpty(),
-                                scopedOAuthClientId.orEmpty(),
-                                scopedTotp.orEmpty(),
-                            ).any { it.isNotBlank() }
-                            val credentialsToSave = if (hasAnyCredentialInput) {
-                                Credentials(
-                                    apiKey = scopedApiKey,
-                                    username = scopedUsername,
-                                    password = scopedPassword,
-                                    oauthClientId = scopedOAuthClientId,
-                                    totpSecret = scopedTotp,
-                                )
-                            } else {
-                                null
-                            }
-                            val shouldAutoProbe = autoProbeOnSave &&
-                                channel == null &&
-                                isApiAccount &&
-                                trimmedBaseUrl.isNotEmpty() &&
-                                !scopedApiKey.isNullOrBlank()
-
-                            validationError = null
-                            saving = true
-                            scope.launch {
-                                val result = onSaveAndVerify(updatedAccount, credentialsToSave)
-                                saving = false
-                                result.onSuccess {
-                                    onDismiss()
-                                    if (shouldAutoProbe) onAutoProbe(updatedAccount.id)
-                                }.onFailure { err ->
-                                    validationError = err.message ?: "无法保存账号，请检查必填项和 API 地址"
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            text = when {
-                                saving -> "保存中…"
-                                isEditing -> "保存修改"
-                                else -> "保存账号"
-                            },
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                androidx.compose.runtime.LaunchedEffect(validationError) {
+                    if (validationError != null) formScroll.scrollTo(formScroll.maxValue)
                 }
+
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("保存修改", MaterialTheme.typography.labelLarge) + 48.dp,
+                    modifier = Modifier.padding(bottom = density.rowSpacing),
+                    gap = density.rowSpacing,
+                    first = { cell ->
+                        OutlinedButton(
+                            enabled = !saving,
+                            onClick = ::dismissAndCleanup,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Text("取消")
+                        }
+                    },
+                    second = { cell ->
+                        Button(
+                            enabled = !saving,
+                            onClick = {
+                                val trimmedTitle = title.trim()
+                                // 通道账号名字可以留空：默认用通道名，省掉一个必填项。
+                                val resolvedTitle = trimmedTitle.ifBlank { channel?.displayName.orEmpty() }
+                                if (resolvedTitle.isEmpty()) {
+                                    validationError = if (activeCategory == Category.EMAIL) "请填写邮箱地址" else "请填写账号名称或邮箱"
+                                    return@Button
+                                }
+                                val trimmedBaseUrl = baseUrl.trim()
+                                if (needsCustomBaseUrl && trimmedBaseUrl.isEmpty()) {
+                                    validationError = "请填写 HTTPS API Base URL"
+                                    return@Button
+                                }
+                                if (trimmedBaseUrl.isNotEmpty()) {
+                                    val parsed = trimmedBaseUrl.toHttpUrlOrNull()
+                                    if (parsed == null || !parsed.isHttps || parsed.username.isNotEmpty() ||
+                                        parsed.password.isNotEmpty() || parsed.query != null || parsed.fragment != null
+                                    ) {
+                                        validationError = "API Base URL 必须为合法的 HTTPS 地址，且不能包含查询参数或锚点"
+                                        return@Button
+                                    }
+                                }
+                                val trimmedApiKey = apiKey.trim().ifBlank { null }
+                                if (isApiAccount &&
+                                    trimmedApiKey != null &&
+                                    !com.accounthub.app.util.isValidHeaderSecret(trimmedApiKey)
+                                ) {
+                                    validationError = "API Key 包含非法字符或换行，请重新粘贴"
+                                    return@Button
+                                }
+                                val parsedConcurrency = concurrencyText.toIntOrNull()?.takeIf { it > 0 } ?: run {
+                                    validationError = "并发上限需为大于 0 的整数"
+                                    return@Button
+                                }
+                                val parsedPools = poolIdsText.split(',')
+                                    .map(String::trim)
+                                    .filter(String::isNotEmpty)
+                                    .toSet()
+                                if (relayEnabled && parsedPools.isEmpty()) {
+                                    validationError = "开启反代时至少需要一个调度池（例如 default）"
+                                    return@Button
+                                }
+                                val customProbe = if (billingProbe == BillingProbe.CUSTOM) {
+                                    val path = customPath.trim()
+                                    val remaining = customRemainingPtr.trim()
+                                    val limit = customLimitPtr.trim().ifBlank { null }
+                                    val reset = customResetPtr.trim().ifBlank { null }
+                                    val currency = customCurrency.trim().uppercase().ifBlank { null }
+                                    if (!path.startsWith('/') || path.endsWith('/')) {
+                                        validationError = "自定义查额路径需以 / 开头且不能以 / 结尾"
+                                        return@Button
+                                    }
+                                    if (!remaining.startsWith('/')) {
+                                        validationError = "剩余量 JSON Pointer 需以 / 开头"
+                                        return@Button
+                                    }
+                                    if (currency == null && limit == null) {
+                                        validationError = "自定义查额需至少填写币种或限额 Pointer"
+                                        return@Button
+                                    }
+                                    if (currency != null && !currency.matches(Regex("[A-Z]{3}"))) {
+                                        validationError = "币种需为 3 位大写字母（如 USD、CNY）"
+                                        return@Button
+                                    }
+                                    if (reset != null && limit == null) {
+                                        validationError = "填写重置时间 Pointer 时必须同时填写限额 Pointer"
+                                        return@Button
+                                    }
+                                    CustomBillingProbe(
+                                        path = path,
+                                        remainingPointer = remaining,
+                                        currency = currency,
+                                        limitPointer = limit,
+                                        resetAtPointer = reset,
+                                    )
+                                } else {
+                                    null
+                                }
+
+                                val cleanedPassword = sanitizeAppPassword(password).ifBlank { null }
+                                val cleanedTotp = extractTotpSecret(totpSecret).ifBlank { null }
+                                val scopedTotp = cleanedTotp.takeIf { activeAuthType == AuthType.WEB_TOTP && channel == null }
+                                if (scopedTotp != null &&
+                                    runCatching {
+                                        com.accounthub.app.domain.adapter.TotpGenerator.generate(scopedTotp, 0L)
+                                    }.isFailure
+                                ) {
+                                    validationError = "2FA / TOTP 密钥不是有效的 Base32 格式"
+                                    return@Button
+                                }
+
+                                val aliases = modelAliasesText.lineSequence()
+                                    .map(String::trim)
+                                    .filter { '=' in it }
+                                    .mapNotNull { line ->
+                                        val idx = line.indexOf('=')
+                                        val k = line.substring(0, idx).trim()
+                                        val v = line.substring(idx + 1).trim()
+                                        if (k.isNotEmpty() && v.isNotEmpty()) k to v else null
+                                    }
+                                    .toMap()
+
+                                // 登录时已经造过草稿就复用它，避免同一通道建出两个账号。
+                                val baseAccount = editingAccount ?: draftAccount ?: onNewAccount(
+                                    requireNotNull(activePreset),
+                                    resolvedTitle,
+                                )
+                                val updatedAccount = baseAccount.copy(
+                                    title = resolvedTitle,
+                                    authType = activeAuthType,
+                                    planTier = planTier.trim(),
+                                    customGroup = customGroup.trim(),
+                                    customNote = customNote.trim(),
+                                    baseUrl = trimmedBaseUrl,
+                                    billingProbeType = billingProbe,
+                                    customBillingProbe = customProbe,
+                                    relayEnabled = relayEnabled,
+                                    poolIds = parsedPools.ifEmpty { setOf("default") },
+                                    enabledRoutes = enabledRoutes,
+                                    upstreamRoutes = upstreamRoutes,
+                                    modelAliases = aliases,
+                                    concurrencyLimit = parsedConcurrency,
+                                    requestType = requestType,
+                                    http400TriggersCooldown = http400Cooldown,
+                                )
+
+                                // For email accounts, auto-use the entered email address as IMAP username only when safe.
+                                val resolvedUsername = when {
+                                    customUsername.isNotBlank() -> customUsername.trim()
+                                    activeCategory == Category.EMAIL && (
+                                        !isEditing ||
+                                            (trimmedTitle.isNotEmpty() && trimmedTitle != editingAccount?.title && '@' in trimmedTitle) ||
+                                            ('@' in resolvedTitle && (password.isNotBlank() || oauthClientId.isNotBlank()))
+                                        ) -> resolvedTitle
+                                    else -> null
+                                }
+                                val trimmedOAuthClientId = oauthClientId.trim().ifBlank { null }
+                                val scopedApiKey = trimmedApiKey.takeIf { isApiAccount }
+                                val scopedUsername = resolvedUsername.takeIf {
+                                    activeAuthType == AuthType.IMAP_APP_PASSWORD ||
+                                        (activeAuthType == AuthType.OAUTH2 && activeCategory == Category.EMAIL)
+                                }
+                                val scopedPassword = cleanedPassword.takeIf { activeAuthType == AuthType.IMAP_APP_PASSWORD }
+                                val scopedOAuthClientId = trimmedOAuthClientId.takeIf { activeAuthType == AuthType.OAUTH2 }
+                                val hasAnyCredentialInput = listOf(
+                                    scopedApiKey.orEmpty(),
+                                    scopedUsername.orEmpty(),
+                                    scopedPassword.orEmpty(),
+                                    scopedOAuthClientId.orEmpty(),
+                                    scopedTotp.orEmpty(),
+                                ).any { it.isNotBlank() }
+                                val credentialsToSave = if (hasAnyCredentialInput) {
+                                    Credentials(
+                                        apiKey = scopedApiKey,
+                                        username = scopedUsername,
+                                        password = scopedPassword,
+                                        oauthClientId = scopedOAuthClientId,
+                                        totpSecret = scopedTotp,
+                                    )
+                                } else {
+                                    null
+                                }
+                                val shouldAutoProbe = autoProbeOnSave &&
+                                    channel == null &&
+                                    isApiAccount &&
+                                    trimmedBaseUrl.isNotEmpty() &&
+                                    !scopedApiKey.isNullOrBlank()
+
+                                validationError = null
+                                saving = true
+                                scope.launch {
+                                    val result = onSaveAndVerify(updatedAccount, credentialsToSave)
+                                    saving = false
+                                    result.onSuccess {
+                                        onDismiss()
+                                        if (shouldAutoProbe) onAutoProbe(updatedAccount.id)
+                                    }.onFailure { err ->
+                                        validationError = err.message ?: "无法保存账号，请检查必填项和 API 地址"
+                                    }
+                                }
+                            },
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    saving -> "保存中…"
+                                    isEditing -> "保存修改"
+                                    else -> "保存账号"
+                                },
+                            )
+                        }
+                    },
+                )
             }
         }
     }

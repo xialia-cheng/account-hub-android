@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -65,6 +67,7 @@ import com.accounthub.app.BuildConfig
 import com.accounthub.app.domain.model.Category
 import com.accounthub.app.domain.model.FontScale
 import com.accounthub.app.ui.ThemePreference
+import com.accounthub.app.ui.components.AdaptivePair
 import com.accounthub.app.ui.components.HubDisclosureRow
 import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
@@ -75,6 +78,7 @@ import com.accounthub.app.ui.components.description
 import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.errorGuideSections
 import com.accounthub.app.ui.components.hubContainer
+import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
 import com.accounthub.app.ui.theme.useStackedRows
@@ -230,7 +234,7 @@ private fun SettingsPanel(title: String, content: @Composable () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AppUpdateCard(
     updateState: UpdateState,
@@ -340,49 +344,43 @@ private fun AppUpdateCard(
         val compactButtonPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
         when (updateState) {
             UpdateState.Idle, is UpdateState.UpToDate -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = onCheckUpdate,
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "立即检查更新",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenUrl(GITHUB_RELEASES_WEB_URL) },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.OpenInBrowser,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "历史版本",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("立即检查更新", MaterialTheme.typography.labelLarge) + 52.dp,
+                    first = { cell ->
+                        FilledTonalButton(
+                            onClick = onCheckUpdate,
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "立即检查更新",
+                            )
+                        }
+                    },
+                    second = { cell ->
+                        OutlinedButton(
+                            onClick = { onOpenUrl(GITHUB_RELEASES_WEB_URL) },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.OpenInBrowser,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "历史版本",
+                            )
+                        }
+                    },
+                )
             }
 
             UpdateState.Checking -> {
@@ -422,49 +420,43 @@ private fun AppUpdateCard(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { onDownloadUpdate(release) },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "立即下载更新",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenUrl(release.htmlUrl) },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.OpenInBrowser,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            "浏览器",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("立即下载更新", MaterialTheme.typography.labelLarge) + 52.dp,
+                    first = { cell ->
+                        Button(
+                            onClick = { onDownloadUpdate(release) },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "立即下载更新",
+                            )
+                        }
+                    },
+                    second = { cell ->
+                        OutlinedButton(
+                            onClick = { onOpenUrl(release.htmlUrl) },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.OpenInBrowser,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "浏览器",
+                            )
+                        }
+                    },
+                )
             }
 
             is UpdateState.Downloading -> {
@@ -511,43 +503,37 @@ private fun AppUpdateCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { onInstallApk(updateState.apkPath) },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.InstallMobile,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "立即安装 ${updateState.release.tagName}",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onCheckUpdate,
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            "重查",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("立即安装 ${updateState.release.tagName}", MaterialTheme.typography.labelLarge) + 52.dp,
+                    first = { cell ->
+                        Button(
+                            onClick = { onInstallApk(updateState.apkPath) },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.InstallMobile,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "立即安装 ${updateState.release.tagName}",
+                            )
+                        }
+                    },
+                    second = { cell ->
+                        OutlinedButton(
+                            onClick = onCheckUpdate,
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                "重查",
+                            )
+                        }
+                    },
+                )
             }
 
             is UpdateState.Error -> {
@@ -563,52 +549,46 @@ private fun AppUpdateCard(
                         modifier = Modifier.padding(10.dp),
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            val rel = updateState.release
-                            if (rel != null) onDownloadUpdate(rel) else onCheckUpdate()
-                        },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "重试",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenUrl(updateState.release?.htmlUrl ?: GITHUB_RELEASES_WEB_URL) },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.OpenInBrowser,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "浏览器下载",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("浏览器下载", MaterialTheme.typography.labelLarge) + 52.dp,
+                    first = { cell ->
+                        FilledTonalButton(
+                            onClick = {
+                                val rel = updateState.release
+                                if (rel != null) onDownloadUpdate(rel) else onCheckUpdate()
+                            },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "重试",
+                            )
+                        }
+                    },
+                    second = { cell ->
+                        OutlinedButton(
+                            onClick = { onOpenUrl(updateState.release?.htmlUrl ?: GITHUB_RELEASES_WEB_URL) },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.OpenInBrowser,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "浏览器下载",
+                            )
+                        }
+                    },
+                )
             }
         }
 
@@ -690,7 +670,7 @@ private fun AppUpdateCard(
                         }
                     },
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -703,14 +683,10 @@ private fun AppUpdateCard(
                         enabled = tokenInput.isNotBlank(),
                         contentPadding = compactButtonPadding,
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp),
+                            .heightIn(min = 48.dp),
                     ) {
                         Text(
                             "保存并检查更新",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (hasGithubUpdateToken) {
@@ -720,13 +696,10 @@ private fun AppUpdateCard(
                                 tokenInput = ""
                             },
                             contentPadding = compactButtonPadding,
-                            modifier = Modifier.heightIn(min = 44.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(
                                 "清除",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

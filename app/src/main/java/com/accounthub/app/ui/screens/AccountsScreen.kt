@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -81,11 +82,13 @@ import com.accounthub.app.ui.components.HubMotion
 import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.displayLabel
+import com.accounthub.app.ui.components.fitsAlongside
 import com.accounthub.app.ui.components.formatBalance
 import com.accounthub.app.ui.components.formatQuotaMetric
 import com.accounthub.app.ui.components.formatResetTime
 import com.accounthub.app.ui.components.horizontalFadingEdge
 import com.accounthub.app.ui.components.hubContainer
+import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
@@ -471,7 +474,7 @@ private fun AccountCard(
         }
         if (isEmpty() && canLiveProbe) add("待查额")
         if (isEmpty() && supportsModelRead) add("待验证模型")
-    }.joinToString(" · ")
+    }
 
     Column(
         modifier = modifier
@@ -539,24 +542,34 @@ private fun AccountCard(
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = summary.ifBlank { account.planTier.ifBlank { "已添加" } },
-                style = MaterialTheme.typography.bodySmall.tabularNumbers,
-                color = if (probeError != null || verification is ChannelSignIn.Verification.Failed) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+        val summaryText = summary.take(2).joinToString(" · ").ifBlank { account.planTier.ifBlank { "已添加" } }
+        val summaryStyle = MaterialTheme.typography.bodySmall.tabularNumbers
+        val summaryColor = if (probeError != null || verification is ChannelSignIn.Verification.Failed) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        val actionWidth = inlineTextWidth(primary, MaterialTheme.typography.labelLarge) + 32.dp
+        val summaryWidth = inlineTextWidth(summaryText, summaryStyle)
+        val primaryButton: @Composable () -> Unit = {
             TextButton(
                 enabled = !isProbing || supportsInbox,
                 onClick = primaryAction,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) { Text(primary) }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (fitsAlongside(maxWidth, summaryWidth, actionWidth.coerceAtLeast(48.dp), 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(summaryText, style = summaryStyle, color = summaryColor, modifier = Modifier.weight(1f))
+                    primaryButton()
+                }
+            } else {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(summaryText, style = summaryStyle, color = summaryColor)
+                    Box(Modifier.align(Alignment.End)) { primaryButton() }
+                }
+            }
         }
         if (isProbing) LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
         if (!expanded && evidence.isNotEmpty() && account.upstreamRoutes != evidence.keys) {
@@ -564,6 +577,9 @@ private fun AccountCard(
         }
         if (expanded) {
             HorizontalDivider()
+            if (summary.size > 2) {
+                Text(summary.drop(2).joinToString(" · "), style = summaryStyle, color = summaryColor)
+            }
             if (account.planTier.isNotBlank() || account.customGroup.isNotBlank() || account.relayEnabled || needsCredentials || emailProtocolReady) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

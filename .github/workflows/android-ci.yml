@@ -99,11 +99,14 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           script: |
+            adb shell wm size 1080x2280
+            adb shell wm density 400
             ./gradlew --no-daemon :app:connectedDebugAndroidTest :app:installDebug
             adb shell am start -W -n com.accounthub.app/.ui.MainActivity
             sleep 4
             mkdir -p emulator-screenshots
             adb exec-out screencap -p > emulator-screenshots/accounts-home.png
+            adb exec-out run-as com.accounthub.app tar -cf - files/layout-screenshots | tar -xf - -C emulator-screenshots --strip-components=2
       - uses: actions/upload-artifact@v4
         if: always()
         with:

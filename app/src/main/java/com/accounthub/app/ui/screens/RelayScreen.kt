@@ -66,6 +66,7 @@ import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.ui.AccountHubUiState
 import com.accounthub.app.ui.RelaySelfTestResult
+import com.accounthub.app.ui.components.AdaptivePair
 import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.HubDisclosureRow
 import com.accounthub.app.ui.components.HubShapes
@@ -74,11 +75,11 @@ import com.accounthub.app.ui.components.formatLogTime
 import com.accounthub.app.ui.components.guideForExportTarget
 import com.accounthub.app.ui.components.horizontalFadingEdge
 import com.accounthub.app.ui.components.hubContainer
+import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.components.pathHint
 import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
-import com.accounthub.app.ui.theme.useStackedRows
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -134,7 +135,6 @@ fun RelayScreen(
     var showConnectionOptions by rememberSaveable { mutableStateOf(false) }
     var showPool by rememberSaveable { mutableStateOf(false) }
     var showExport by rememberSaveable { mutableStateOf(false) }
-    val stacked = useStackedRows()
     var testingHealth by remember { mutableStateOf(false) }
     var selfTestResult by rememberSaveable(runningPort, state.savedRelayPort, stateSaver = RelaySelfTestSaver) {
         mutableStateOf<RelaySelfTestResult?>(null)
@@ -198,13 +198,13 @@ fun RelayScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = density.pagePadding, end = density.pagePadding, top = 4.dp, bottom = density.pagePadding),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(density.cardSpacing),
     ) {
         item(key = "relay_control_card", contentType = "relay_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 0, size = 3))
+                    .hubContainer(shape = HubShapes.standaloneCard)
                     .padding(density.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
             ) {
@@ -287,56 +287,56 @@ fun RelayScreen(
                     }
                 }
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                com.accounthub.app.util.runSuspendCatching { onReadRelayToken() }
-                                    .onSuccess { token -> onCopyText("POCKET_RELAY_TOKEN", token, true) }
-                                    .onFailure { err ->
-                                        onNotify("读取本地网关令牌失败：${err.message ?: "Keystore 异常"}")
-                                    }
-                            }
-                        },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier
-                            .then(if (stacked) Modifier.fillMaxWidth() else Modifier)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("复制令牌")
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.click()
-                            scope.launch {
-                                testingHealth = true
-                                try {
-                                    val result = onCheckHealth(runningPort ?: state.savedRelayPort)
-                                    selfTestResult = result
-                                    if (result.healthOk && result.modelsOk) haptics.confirm()
-                                } finally {
-                                    testingHealth = false
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("复制令牌", MaterialTheme.typography.labelLarge).coerceAtLeast(
+                        inlineTextWidth("本地自检", MaterialTheme.typography.labelLarge),
+                    ) + 48.dp,
+                    first = { cell ->
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    com.accounthub.app.util.runSuspendCatching { onReadRelayToken() }
+                                        .onSuccess { token -> onCopyText("POCKET_RELAY_TOKEN", token, true) }
+                                        .onFailure { err ->
+                                            onNotify("读取本地网关令牌失败：${err.message ?: "Keystore 异常"}")
+                                        }
                                 }
-                            }
-                        },
-                        enabled = !testingHealth,
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier
-                            .then(if (stacked) Modifier.fillMaxWidth() else Modifier)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (testingHealth) "自检中…" else "本地自检",
-                        )
-                    }
-                }
+                            },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("复制令牌")
+                        }
+                    },
+                    second = { cell ->
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                scope.launch {
+                                    testingHealth = true
+                                    try {
+                                        val result = onCheckHealth(runningPort ?: state.savedRelayPort)
+                                        selfTestResult = result
+                                        if (result.healthOk && result.modelsOk) haptics.confirm()
+                                    } finally {
+                                        testingHealth = false
+                                    }
+                                }
+                            },
+                            enabled = !testingHealth,
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (testingHealth) "自检中…" else "本地自检",
+                            )
+                        }
+                    },
+                )
 
                 selfTestResult?.let { result ->
                     val allOk = result.healthOk && result.modelsOk
@@ -383,7 +383,29 @@ fun RelayScreen(
                         }
                     }
                 }
-                HorizontalDivider()
+            }
+        }
+
+        item(key = "relay_options", contentType = "relay_card") {
+            var refreshTick by remember { mutableIntStateOf(0) }
+            val runtimeMap = remember(logs.firstOrNull()?.traceId, isRunning, refreshTick) { onReadPoolStatus() }
+            val hasAnyCooldown = runtimeMap.values.any { it.cooldownRemainingMs > 0L }
+            val hasAnyInflight = runtimeMap.values.any { it.inflight > 0 }
+            LaunchedEffect(isRunning, hasAnyCooldown, hasAnyInflight) {
+                if (isRunning && (hasAnyCooldown || hasAnyInflight)) {
+                    while (true) {
+                        delay(1_000L)
+                        refreshTick++
+                    }
+                }
+            }
+            val targetScroll = rememberScrollState()
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .hubContainer(shape = HubShapes.standaloneCard)
+                    .padding(horizontal = density.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
+            ) {
                 HubDisclosureRow("端口与接口", null, showConnectionOptions) { showConnectionOptions = !showConnectionOptions }
                 if (showConnectionOptions) {
                     val editedPort = portText.toIntOrNull()?.takeIf { it in 1024..65535 }
@@ -407,29 +429,7 @@ fun RelayScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-            }
-        }
-
-        item(key = "relay_pool_status_card", contentType = "relay_card") {
-            var refreshTick by remember { mutableIntStateOf(0) }
-            val runtimeMap = remember(logs.firstOrNull()?.traceId, isRunning, refreshTick) { onReadPoolStatus() }
-            val hasAnyCooldown = runtimeMap.values.any { it.cooldownRemainingMs > 0L }
-            val hasAnyInflight = runtimeMap.values.any { it.inflight > 0 }
-            LaunchedEffect(isRunning, hasAnyCooldown, hasAnyInflight) {
-                if (isRunning && (hasAnyCooldown || hasAnyInflight)) {
-                    while (true) {
-                        delay(1_000L)
-                        refreshTick++
-                    }
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 3))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+                HorizontalDivider()
                 val poolValue = "${relayAccounts.size} 个账号" + if (hasAnyCooldown) " · 有账号冷却" else ""
                 HubDisclosureRow("反代账号池", poolValue, showPool) { showPool = !showPool }
                 if (showPool) {
@@ -509,18 +509,7 @@ fun RelayScreen(
                         }
                     }
                 }
-            }
-        }
-
-        item(key = "config_exporter_card", contentType = "relay_card") {
-            val targetScroll = rememberScrollState()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 2, size = 3))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+                HorizontalDivider()
                 HubDisclosureRow("第三方应用配置导出", null, showExport) { showExport = !showExport }
                 if (showExport) {
                     Text(
@@ -593,37 +582,35 @@ fun RelayScreen(
                             modifier = Modifier.padding(12.dp),
                         )
                     }
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val exportBtnPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        FilledTonalButton(
-                            onClick = { onCopyText(exported.filename, exported.text, false) },
-                            contentPadding = exportBtnPadding,
-                            modifier = Modifier
-                                .then(if (stacked) Modifier.fillMaxWidth() else Modifier)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("复制内容")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                haptics.click()
-                                onSaveConfigFile(exported.filename, exported.text)
-                            },
-                            contentPadding = exportBtnPadding,
-                            modifier = Modifier
-                                .then(if (stacked) Modifier.fillMaxWidth() else Modifier)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("保存文件")
-                        }
-                    }
+                    val exportBtnPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    AdaptivePair(
+                        minimumCellWidth = inlineTextWidth("复制内容", MaterialTheme.typography.labelLarge) + 48.dp,
+                        first = { cell ->
+                            FilledTonalButton(
+                                onClick = { onCopyText(exported.filename, exported.text, false) },
+                                contentPadding = exportBtnPadding,
+                                modifier = cell.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("复制内容")
+                            }
+                        },
+                        second = { cell ->
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.click()
+                                    onSaveConfigFile(exported.filename, exported.text)
+                                },
+                                contentPadding = exportBtnPadding,
+                                modifier = cell.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("保存文件")
+                            }
+                        },
+                    )
                 }
             }
         }
