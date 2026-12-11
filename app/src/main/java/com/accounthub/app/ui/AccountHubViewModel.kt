@@ -445,6 +445,7 @@ class AccountHubViewModel internal constructor(
             mailDetailCache.keys.removeAll { it.first == id }
         }
         app.relay.removeAccountState(id)
+        withContext(Dispatchers.IO) { app.channelUpstream.forgetQoderSession(id) }
         app.auth.cancel(id)
         app.repository.delete(id)
         selection.update {
@@ -1078,7 +1079,7 @@ class AccountHubViewModel internal constructor(
     fun startChannelSignIn(id: String) = runChannelJob(id) {
         val (account, credentials) = app.repository.findWithCredentials(id) ?: return@runChannelJob
         val channel = Channel.of(account.presetId) ?: return@runChannelJob
-        val step = withContext(Dispatchers.IO) { app.channelSignIn.begin(channel) }
+        val step = withContext(Dispatchers.IO) { app.channelSignIn.begin(channel, credentials.channelRegion) }
         setChannelStep(id, step)
         val tokens = when (step) {
             is ChannelSignIn.AwaitingCode -> {
@@ -1090,7 +1091,7 @@ class AccountHubViewModel internal constructor(
             }
 
             is ChannelSignIn.AwaitingDevice -> app.channelAuth.pollDeviceToken(channel, step.challenge)
-            is ChannelSignIn.AwaitingPoll -> app.channelAuth.pollPkceToken(channel, step.verifier, step.nonce)
+            is ChannelSignIn.AwaitingPoll -> app.channelAuth.pollPkceToken(channel, step.verifier, step.nonce, region = credentials.channelRegion)
             else -> return@runChannelJob
         }
         val saved = withContext(Dispatchers.IO) { app.channelSignIn.normalize(channel, tokens) }
@@ -1224,6 +1225,13 @@ class AccountHubViewModel internal constructor(
         replacement: Credentials,
     ) {
         val id = account.id
+        if (channel == Channel.QODER) {
+            setChannelStep(id, ChannelSignIn.Starting)
+            withContext(Dispatchers.IO) {
+                app.channelUpstream.forgetQoderSession(id)
+                app.channelUpstream.validateQoderCredential(id, replacement)
+            }
+        }
         val current = app.repository.find(id)
         coroutineContext.ensureActive()
         check(
@@ -1287,7 +1295,10 @@ class AccountHubViewModel internal constructor(
             ChannelSignIn.Verification.Failed(reason)
         }
         setChannelStep(id, ChannelSignIn.Done(endsAt, verification))
-        if (reason != null) selection.update { it.copy(probeErrors = it.probeErrors + (id to reason)) }
+        selection.update { current ->
+            val errors = if (reason == null) current.probeErrors - id else current.probeErrors + (id to reason)
+            current.copy(probeErrors = errors)
+        }
     }
 
     private fun operation(message: String, block: suspend () -> Unit): Job = viewModelScope.launch {

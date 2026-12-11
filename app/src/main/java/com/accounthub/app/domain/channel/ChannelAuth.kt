@@ -19,6 +19,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /** 换到的 token 结果。 */
 data class ChannelTokens(
@@ -26,6 +27,8 @@ data class ChannelTokens(
     val refreshToken: String?,
     val expiresAtEpochMs: Long?,
 )
+
+internal data class QoderIdentity(val uid: String, val name: String, val userType: String)
 
 /** 设备码流程的用户可见信息。 */
 data class DeviceCodeChallenge(
@@ -64,10 +67,10 @@ class ChannelAuth(private val http: OkHttpClient) {
      * 手机上没有 localhost 服务，redirect 仍用官方那个 localhost 端口——浏览器跳过去
      * 会打不开页面，但地址栏里的 `?code=...` 正是要的东西，用户粘回来即可。
      */
-    fun authorizationUrl(channel: Channel, state: String, verifier: String): String {
+    fun authorizationUrl(channel: Channel, state: String, verifier: String, region: String? = null): String {
         // Qoder 这类没有本机回调：授权页只认 nonce / challenge，登录完成后靠轮询取 token。
         (channel.oauth as? OAuthSpec.PkcePoll)?.let { spec ->
-            return spec.deviceLoginUrl.toHttpUrl().newBuilder()
+            return spec.endpoints(region).deviceLoginUrl.toHttpUrl().newBuilder()
                 .addQueryParameter("nonce", state)
                 .addQueryParameter("challenge", DeviceIdentity.codeChallenge(verifier))
                 .addQueryParameter("challenge_method", "S256")
@@ -204,10 +207,11 @@ class ChannelAuth(private val http: OkHttpClient) {
         nonce: String,
         timeoutSeconds: Int = 600,
         intervalSeconds: Int = 3,
+        region: String? = null,
     ): ChannelTokens {
         val spec = channel.oauth as? OAuthSpec.PkcePoll
             ?: throw ChannelAuthException("该通道不支持轮询登录")
-        val url = spec.pollEndpoint.toHttpUrl().newBuilder()
+        val url = spec.endpoints(region).pollEndpoint.toHttpUrl().newBuilder()
             .addQueryParameter("nonce", nonce)
             .addQueryParameter("verifier", verifier)
             .addQueryParameter("challenge_method", "S256")
@@ -268,6 +272,50 @@ class ChannelAuth(private val http: OkHttpClient) {
         val expiresAt = raw?.let { if (it < 10_000_000_000L) it * 1000 else it }
         // refreshToken 存 GitHub token，续期时还要用它再换一次会话 token。
         return ChannelTokens(accessToken = token, refreshToken = githubToken, expiresAtEpochMs = expiresAt)
+    }
+
+    private val qoderIdentityHttp = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    internal fun qoderIdentity(token: String, region: String?): QoderIdentity {
+        if (!isValidHeaderSecret(token)) throw ChannelAuthException("Qoder 凭证格式无效，请重新授权")
+        val oauth = Channel.QODER.oauth as OAuthSpec.PkcePoll
+        val url = oauth.endpoints(region).pollEndpoint.toHttpUrl().newBuilder()
+            .encodedPath("/api/v1/userinfo")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        return qoderIdentityHttp.newCall(request).execute().use { response ->
+            val source = response.body?.source()
+            val body = if (source != null && !source.request(65_537L)) {
+                runCatching { appJson.parseToJsonElement(source.readUtf8()) as? JsonObject }.getOrNull()
+            } else {
+                null
+            }
+            val data = body?.get("data") as? JsonObject
+            if (response.code == 401 || qoderLoginExpired(body) || qoderLoginExpired(data)) {
+                throw ChannelAuthException(QODER_LOGIN_EXPIRED, 401)
+            }
+            if (!response.isSuccessful) {
+                throw ChannelAuthException("无法读取 Qoder 账号身份（HTTP ${response.code}）", response.code)
+            }
+            val identity = data ?: body
+            val uid = sequenceOf("id", "userId", "uid").firstNotNullOfOrNull { identity?.text(it) }
+                ?.takeIf(::isValidHeaderSecret)
+                ?: throw ChannelAuthException("Qoder 未返回可用的账号身份，请确认所选区域后重新授权")
+            QoderIdentity(
+                uid = uid,
+                name = identity?.text("name").orEmpty(),
+                userType = identity?.text("userType") ?: "personal_standard",
+            )
+        }
     }
 
     // ------------------------------------------------------------------- 续期

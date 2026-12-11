@@ -30,8 +30,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -45,6 +48,12 @@ import java.util.concurrent.TimeUnit
 class ChannelAndHardeningTest {
     private val localToken = "local-test-token-local-test-token-123456"
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).callTimeout(8, TimeUnit.SECONDS).build()
+
+    private fun qoderIdentity(request: Request): Response {
+        assertEquals("/api/v1/userinfo", request.url.encodedPath)
+        return Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            .code(200).message("OK").body("""{"id":"qoder-fixture"}""".toResponseBody()).build()
+    }
 
     @Test
     fun channelUpstreamRewritesTraeDeveloperRoleAndRejectsInvalidToken() {
@@ -100,7 +109,8 @@ class ChannelAndHardeningTest {
     @Test
     fun qoderSessionMapIsSafeUnderConcurrentRequests() {
         runBlocking {
-            val upstream = ChannelUpstream(ChannelAuth(client))
+            val lookup = client.newBuilder().addInterceptor { chain -> qoderIdentity(chain.request()) }.build()
+            val upstream = ChannelUpstream(ChannelAuth(lookup))
             val body = buildJsonObject {
                 put("model", "qwen-coder")
                 put(
@@ -203,6 +213,7 @@ class ChannelAndHardeningTest {
                 val http = client.newBuilder()
                     .addInterceptor { chain ->
                         val req = chain.request()
+                        if (req.url.encodedPath == "/api/v1/userinfo") return@addInterceptor qoderIdentity(req)
                         val server = when {
                             req.url.host.contains("qoder") -> qoderServer
                             else -> fallbackServer
