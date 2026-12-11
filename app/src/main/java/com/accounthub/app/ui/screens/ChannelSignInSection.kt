@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -35,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.channel.ChannelSignIn
 import com.accounthub.app.domain.channel.OAuthSpec
+import com.accounthub.app.ui.components.AdaptivePair
+import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.theme.LocalHubDensity
 
 /**
@@ -164,14 +167,19 @@ fun ChannelSignInSection(
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onSubmitCode(codeInput) },
-                        enabled = codeInput.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("完成") }
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消") }
-                }
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("完成", MaterialTheme.typography.labelLarge) + 48.dp,
+                    first = { cell ->
+                        OutlinedButton(
+                            onClick = { onSubmitCode(codeInput) },
+                            enabled = codeInput.isNotBlank(),
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) { Text("完成") }
+                    },
+                    second = { cell ->
+                        OutlinedButton(onClick = onCancel, modifier = cell.heightIn(min = 48.dp)) { Text("取消") }
+                    },
+                )
             }
 
             is ChannelSignIn.AwaitingDevice -> {

@@ -241,7 +241,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 else -> "全部工作区"
             }
             HubDestination.INBOX -> activeInboxAccount?.title ?: "收件箱"
-            HubDestination.RELAY -> if (state.runningRelayPort != null) "反代 · :${state.runningRelayPort}" else "反代 · 已停止"
+            HubDestination.RELAY -> "反代网关"
             HubDestination.SETTINGS -> "外观与偏好"
         }
         val topPillIcon = when (destination) {

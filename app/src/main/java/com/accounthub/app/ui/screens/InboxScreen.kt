@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -38,25 +39,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
-import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.HideImage
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MailOutline
-import androidx.compose.material.icons.rounded.MarkEmailRead
-import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -94,6 +89,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -120,10 +116,12 @@ import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.ProviderIconBadge
+import com.accounthub.app.ui.components.fitsAlongside
 import com.accounthub.app.ui.components.formatKiB
 import com.accounthub.app.ui.components.formatTimestamp
 import com.accounthub.app.ui.components.horizontalFadingEdge
 import com.accounthub.app.ui.components.hubContainer
+import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
@@ -285,7 +283,7 @@ fun InboxScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = density.pagePadding, end = density.pagePadding, top = 4.dp, bottom = density.pagePadding),
-            verticalArrangement = Arrangement.spacedBy(density.cardSpacing),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             if (onSelectedAccountChange == null) {
                 item(key = "email_account_selector", contentType = "mail_selector") {
@@ -293,6 +291,7 @@ fun InboxScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(bottom = density.cardSpacing)
                             .horizontalFadingEdge(selectorScroll)
                             .horizontalScroll(selectorScroll),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -321,97 +320,124 @@ fun InboxScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateContentSize()
+                            .padding(bottom = density.cardSpacing)
                             .hubContainer(shape = HubShapes.standaloneCard)
                             .padding(density.cardPadding),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val hasMailProtocol = selectedPreset?.mail != null
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                if (hasMailProtocol) {
-                                    Text("已加载 ${currentMailbox.items.size} 封", style = MaterialTheme.typography.labelLarge.tabularNumbers)
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val countLabel = "已加载 ${currentMailbox.items.size} 封"
+                            val unreadLabel = if (unreadOnly) "仅未读 · $unreadCount" else "未读 $unreadCount"
+                            val countStyle = MaterialTheme.typography.labelLarge.tabularNumbers
+                            val countWidth = inlineTextWidth(countLabel, countStyle)
+                            val unreadWidth = maxOf(48.dp, inlineTextWidth(unreadLabel, MaterialTheme.typography.labelLarge) + 16.dp)
+                            val stats: @Composable () -> Unit = {
+                                FlowRow(verticalArrangement = Arrangement.spacedBy(0.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        countLabel,
+                                        style = countStyle,
+                                        modifier = Modifier.align(Alignment.CenterVertically).testTag("inbox-count"),
+                                    )
                                     TextButton(
                                         onClick = { unreadOnly = !unreadOnly },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) {
-                                        Text(if (unreadOnly) "仅未读 · $unreadCount" else "未读 $unreadCount")
-                                    }
-                                } else {
-                                    Text(selectedPreset?.name ?: selectedAccount.presetId, style = MaterialTheme.typography.titleSmall)
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("inbox-unread"),
+                                    ) { Text(unreadLabel) }
                                 }
                             }
-                            if (hasMailProtocol) {
-                                IconButton(onClick = {
-                                    searchVisible = !searchVisible
-                                    if (!searchVisible) searchQuery = ""
-                                }) {
-                                    Icon(
-                                        if (searchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
-                                        contentDescription = if (searchVisible) "关闭邮件搜索" else "搜索邮件",
-                                    )
-                                }
-                                IconButton(onClick = {
-                                    composeDraft = ComposeDraft(accountId = selectedAccount.id, accountTitle = selectedAccount.title)
-                                }) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "写邮件")
-                                }
-                            }
-                            Box {
-                                IconButton(onClick = { mailboxMenu = true }) {
-                                    Icon(Icons.Rounded.MoreVert, contentDescription = "邮箱操作")
-                                }
-                                DropdownMenu(expanded = mailboxMenu, onDismissRequest = { mailboxMenu = false }) {
+                            val actions: @Composable () -> Unit = {
+                                Row(Modifier.testTag("inbox-actions"), verticalAlignment = Alignment.CenterVertically) {
                                     if (hasMailProtocol) {
-                                        DropdownMenuItem(
-                                            text = { Text("增量刷新") },
-                                            enabled = !isLoading,
-                                            onClick = {
-                                                mailboxMenu = false
-                                                refreshSelected()
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("全量重同步") },
-                                            enabled = !isLoading,
-                                            onClick = {
-                                                mailboxMenu = false
-                                                refreshSelected(fullReload = true)
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("查容量") },
-                                            enabled = !isLoading,
-                                            onClick = {
-                                                mailboxMenu = false
-                                                checkCapacity()
-                                            },
-                                        )
+                                        IconButton(onClick = {
+                                            searchVisible = !searchVisible
+                                            if (!searchVisible) searchQuery = ""
+                                        }) {
+                                            Icon(
+                                                if (searchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
+                                                contentDescription = if (searchVisible) "关闭邮件搜索" else "搜索邮件",
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            composeDraft = ComposeDraft(accountId = selectedAccount.id, accountTitle = selectedAccount.title)
+                                        }) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = "写邮件")
+                                        }
                                     }
-                                    if (selectedAccount.authType == AuthType.OAUTH2) {
-                                        DropdownMenuItem(
-                                            text = { Text("OAuth 授权") },
-                                            onClick = {
-                                                mailboxMenu = false
-                                                showOAuthDialog = true
-                                            },
-                                        )
+                                    Box {
+                                        IconButton(onClick = { mailboxMenu = true }) {
+                                            Icon(Icons.Rounded.MoreVert, contentDescription = "邮箱操作")
+                                        }
+                                        DropdownMenu(expanded = mailboxMenu, onDismissRequest = { mailboxMenu = false }) {
+                                            if (hasMailProtocol) {
+                                                DropdownMenuItem(
+                                                    text = { Text("增量刷新") },
+                                                    enabled = !isLoading,
+                                                    onClick = {
+                                                        mailboxMenu = false
+                                                        refreshSelected()
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("全量重同步") },
+                                                    enabled = !isLoading,
+                                                    onClick = {
+                                                        mailboxMenu = false
+                                                        refreshSelected(fullReload = true)
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("查容量") },
+                                                    enabled = !isLoading,
+                                                    onClick = {
+                                                        mailboxMenu = false
+                                                        checkCapacity()
+                                                    },
+                                                )
+                                            }
+                                            if (selectedAccount.authType == AuthType.OAUTH2) {
+                                                DropdownMenuItem(
+                                                    text = { Text("OAuth 授权") },
+                                                    onClick = {
+                                                        mailboxMenu = false
+                                                        showOAuthDialog = true
+                                                    },
+                                                )
+                                            }
+                                            selectedPreset?.consoleUrl?.takeIf { it.startsWith("https://") }?.let { url ->
+                                                DropdownMenuItem(
+                                                    text = { Text("网页邮箱") },
+                                                    onClick = {
+                                                        mailboxMenu = false
+                                                        onOpenConsole(url)
+                                                    },
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("批量导入邮箱") },
+                                                onClick = {
+                                                    mailboxMenu = false
+                                                    onImportMailboxes()
+                                                },
+                                            )
+                                        }
                                     }
-                                    selectedPreset?.consoleUrl?.takeIf { it.startsWith("https://") }?.let { url ->
-                                        DropdownMenuItem(
-                                            text = { Text("网页邮箱") },
-                                            onClick = {
-                                                mailboxMenu = false
-                                                onOpenConsole(url)
-                                            },
-                                        )
+                                }
+                            }
+                            when {
+                                !hasMailProtocol -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(selectedPreset?.name ?: selectedAccount.presetId, modifier = Modifier.weight(1f))
+                                    actions()
+                                }
+                                fitsAlongside(maxWidth, countWidth + unreadWidth + 4.dp, 144.dp, 8.dp) -> {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.weight(1f)) { stats() }
+                                        actions()
                                     }
-                                    DropdownMenuItem(
-                                        text = { Text("批量导入邮箱") },
-                                        onClick = {
-                                            mailboxMenu = false
-                                            onImportMailboxes()
-                                        },
-                                    )
+                                }
+                                else -> Column(Modifier.fillMaxWidth()) {
+                                    stats()
+                                    Box(Modifier.align(Alignment.End)) { actions() }
                                 }
                             }
                         }
@@ -505,7 +531,7 @@ fun InboxScreen(
                                 text = if (currentMailbox.items.isEmpty()) {
                                     "下拉列表或点击「增量刷新」从服务器同步最新邮件。"
                                 } else {
-                                    "可以清空搜索词或切换回「全部」查看所有邮件。"
+                                    "可以清空搜索词或取消未读筛选查看所有邮件。"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -519,63 +545,37 @@ fun InboxScreen(
                         contentType = { _, _ -> "mail_row" },
                     ) { index, header ->
                         val shape = HubShapes.staticByIndex(index = index, size = filteredItems.size)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .hubContainer(shape = shape)
-                                .clickable(
-                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                    indication = ripple(),
-                                ) {
-                                    haptics.click()
-                                    openMailDetail(header)
-                                }
-                                .heightIn(min = 48.dp)
-                                .padding(horizontal = density.cardPadding, vertical = density.rowSpacing),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = header.subject.ifBlank { "（无主题）" },
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = if (header.isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    if (header.isUnread) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary),
-                                        )
+                        Column {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .hubContainer(shape = shape, borderAlpha = 0f)
+                                    .clickable(
+                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                        indication = ripple(),
+                                    ) {
+                                        haptics.click()
+                                        openMailDetail(header)
                                     }
-                                    Text(
-                                        text = header.sender.ifBlank { "未知发件人" },
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontWeight = if (header.isUnread) FontWeight.Bold else FontWeight.Medium,
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Spacer(Modifier.width(8.dp))
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = density.cardPadding, vertical = density.rowSpacing),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
-                                    text = formatTimestamp(header.receivedAtEpochMs),
-                                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = header.subject.ifBlank { "（无主题）" },
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (header.isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                MailListMetadata(header)
+                            }
+                            if (index < filteredItems.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = density.cardPadding),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                                 )
                             }
                         }
@@ -725,6 +725,50 @@ fun InboxScreen(
     }
 }
 
+private val mailDisplaySender = Regex("""^(.+?)\s*<[^<>]+>$""")
+
+internal fun mailSenderLabel(sender: String): String {
+    val match = mailDisplaySender.matchEntire(sender.trim())
+    return match?.groupValues?.get(1)?.trim()?.trim('"')?.takeIf { it.isNotBlank() }
+        ?: sender.trim().ifBlank { "未知发件人" }
+}
+
+@Composable
+private fun MailListMetadata(header: MailHeader) {
+    val sender = mailSenderLabel(header.sender)
+    val time = formatTimestamp(header.receivedAtEpochMs)
+    val timeStyle = MaterialTheme.typography.labelSmall.tabularNumbers
+    val senderStyle = MaterialTheme.typography.labelLarge.copy(
+        fontWeight = if (header.isUnread) FontWeight.Bold else FontWeight.Medium,
+    )
+    val timeWidth = inlineTextWidth(time, timeStyle)
+    val senderMinimum = inlineTextWidth(sender, senderStyle).coerceAtMost(inlineTextWidth("未知发件人", senderStyle) * 2)
+    val senderContent: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (header.isUnread) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+            }
+            Text(sender, style = senderStyle, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    val timeContent: @Composable () -> Unit = {
+        Text(time, style = timeStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mail-time:${header.uid}"))
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (fitsAlongside(maxWidth, senderMinimum + if (header.isUnread) 14.dp else 0.dp, timeWidth, 8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { senderContent() }
+                timeContent()
+            }
+        } else {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                senderContent()
+                Box(Modifier.align(Alignment.End)) { timeContent() }
+            }
+        }
+    }
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalMaterial3ExpressiveApi::class,
@@ -756,6 +800,9 @@ private fun MailDetailSheet(
     }
     var showRemoteImages by remember(accountId, detail?.uid) { mutableStateOf(true) }
     var darkReadMode by remember(accountId, detail?.uid) { mutableStateOf(false) }
+    var detailsExpanded by rememberSaveable(accountId, header.uid) { mutableStateOf(false) }
+    var actionMenu by remember { mutableStateOf(false) }
+    val density = LocalHubDensity.current
 
     fun notifyInSheet(message: String) {
         sheetScope.launch {
@@ -774,186 +821,180 @@ private fun MailDetailSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.92f)
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            val metadataHeight = if (detail != null) maxHeight * 0.34f else maxHeight
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = density.pagePadding, vertical = density.rowSpacing),
+                verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
             ) {
-                Text(
-                    text = (detail?.subject ?: header.subject).ifBlank { "（无主题）" },
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = metadataHeight)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
+                ) {
                     Text(
-                        text = "发件人：${(detail?.sender ?: header.sender).ifBlank { "未知发件人" }}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = (detail?.subject ?: header.subject).ifBlank { "（无主题）" },
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (!detail?.recipients.isNullOrEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "收件人：${detail?.recipients.orEmpty().joinToString(", ")}",
+                            text = if (detailsExpanded) {
+                                "发件人：${(detail?.sender ?: header.sender).ifBlank { "未知发件人" }}"
+                            } else {
+                                mailSenderLabel(detail?.sender ?: header.sender)
+                            },
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (detailsExpanded && !detail?.recipients.isNullOrEmpty()) {
+                            Text(
+                                text = "收件人：${detail?.recipients.orEmpty().joinToString(", ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = "时间：${formatTimestamp(detail?.receivedAtEpochMs ?: header.receivedAtEpochMs)}",
+                            style = MaterialTheme.typography.labelSmall.tabularNumbers,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = "时间：${formatTimestamp(detail?.receivedAtEpochMs ?: header.receivedAtEpochMs)}",
-                        style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
 
-                if (loading) {
-                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(
-                        text = "正在从服务器读取完整邮件正文与图片…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                    if (loading) {
+                        LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = "正在从服务器读取完整邮件正文与图片…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
 
-                if (error != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                    if (error != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = error,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = onRetry) { Text("重试") }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = onRetry) { Text("重试") }
+                            }
+                        }
+                    }
+
+                    if (detail != null && detailsExpanded) {
+                        if (detail.extractedCode != null || detail.extractedActionUrl != null) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                detail.extractedCode?.let { code ->
+                                    Button(
+                                        onClick = { copyWithSheetFeedback("验证码", code, true) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("复制验证码：$code")
+                                    }
+                                }
+                                detail.extractedActionUrl?.let { url ->
+                                    FilledTonalButton(
+                                        onClick = { onOpenUrl(url) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("打开验证链接")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { copyWithSheetFeedback("验证链接", url, false) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("复制链接")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (hasHtml) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                HubSegmentedControl(
+                                    options = MailBodyMode.entries,
+                                    selected = bodyMode,
+                                    labelOf = { it.label },
+                                    onSelect = { bodyMode = it },
+                                )
+                                if (bodyMode == MailBodyMode.HTML) {
+                                    FilterChip(
+                                        selected = showRemoteImages,
+                                        onClick = { showRemoteImages = !showRemoteImages },
+                                        label = { Text(if (showRemoteImages) "图片已开" else "已隐藏图") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (showRemoteImages) Icons.Rounded.Image else Icons.Rounded.HideImage,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                    )
+                                    FilterChip(
+                                        selected = darkReadMode,
+                                        onClick = { darkReadMode = !darkReadMode },
+                                        label = { Text("暗色阅读") },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (detail.attachments.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                detail.attachments.forEach { att ->
+                                    Text(
+                                        text = "${att.filename} (${formatFileSize(att.sizeBytes)})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
                 if (detail != null) {
-                    if (detail.extractedCode != null || detail.extractedActionUrl != null) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            detail.extractedCode?.let { code ->
-                                Button(
-                                    onClick = { copyWithSheetFeedback("验证码", code, true) },
-                                    modifier = Modifier.heightIn(min = 44.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("复制验证码：$code", maxLines = 1, softWrap = false)
-                                }
-                            }
-                            detail.extractedActionUrl?.let { url ->
-                                FilledTonalButton(
-                                    onClick = { onOpenUrl(url) },
-                                    modifier = Modifier.heightIn(min = 44.dp),
-                                ) {
-                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("打开验证链接", maxLines = 1, softWrap = false)
-                                }
-                                OutlinedButton(
-                                    onClick = { copyWithSheetFeedback("验证链接", url, false) },
-                                    modifier = Modifier.heightIn(min = 44.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("复制链接", maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
-                    }
-
-                    if (hasHtml) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            HubSegmentedControl(
-                                options = MailBodyMode.entries,
-                                selected = bodyMode,
-                                labelOf = { it.label },
-                                onSelect = { bodyMode = it },
-                            )
-                            if (bodyMode == MailBodyMode.HTML) {
-                                FilterChip(
-                                    selected = showRemoteImages,
-                                    onClick = { showRemoteImages = !showRemoteImages },
-                                    label = { Text(if (showRemoteImages) "图片已开" else "已隐藏图", maxLines = 1, softWrap = false) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (showRemoteImages) Icons.Rounded.Image else Icons.Rounded.HideImage,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    },
-                                )
-                                FilterChip(
-                                    selected = darkReadMode,
-                                    onClick = { darkReadMode = !darkReadMode },
-                                    label = { Text("暗色阅读", maxLines = 1, softWrap = false) },
-                                )
-                            }
-                        }
-                    }
-
-                    if (detail.attachments.isNotEmpty()) {
-                        val attachScroll = rememberScrollState()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalFadingEdge(attachScroll)
-                                .horizontalScroll(attachScroll),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            detail.attachments.forEach { att ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Text(
-                                            text = "${att.filename} (${formatFileSize(att.sizeBytes)})",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider()
-
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
+                            .testTag("mail-detail-body")
                             .hubContainer(shape = RoundedCornerShape(18.dp)),
                     ) {
                         val html = detail.htmlBody
@@ -993,52 +1034,49 @@ private fun MailDetailSheet(
                             }
                         }
                     }
-
-                    val bottomActionScroll = rememberScrollState()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalFadingEdge(bottomActionScroll)
-                            .horizontalScroll(bottomActionScroll)
-                            .padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AssistChip(
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (detail != null) {
+                        TextButton(
                             onClick = { onReply(detail) },
-                            label = { Text("回复") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        )
-                        AssistChip(
-                            onClick = { onForward(detail) },
-                            label = { Text("转发") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        )
-                        AssistChip(
-                            onClick = { onToggleSeen(detail, ::notifyInSheet) },
-                            label = { Text(if (detail.isUnread) "标为已读" else "标为未读") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (detail.isUnread) Icons.Rounded.MarkEmailRead else Icons.Rounded.MarkEmailUnread,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        )
-                        AssistChip(
-                            onClick = { copyWithSheetFeedback("邮件正文", detail.plainText, false) },
-                            label = { Text("复制正文") },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        )
-                        AssistChip(
-                            onClick = { onRequestDelete(detail.uid) },
-                            label = { Text("删除") },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        )
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("回复")
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { detailsExpanded = !detailsExpanded }) {
+                        Icon(Icons.Rounded.Info, contentDescription = if (detailsExpanded) "收起邮件详情" else "展开邮件详情")
+                    }
+                    if (detail != null) {
+                        Box {
+                            IconButton(onClick = { actionMenu = true }) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "更多邮件操作")
+                            }
+                            DropdownMenu(expanded = actionMenu, onDismissRequest = { actionMenu = false }) {
+                                DropdownMenuItem(text = { Text("转发") }, onClick = {
+                                    actionMenu = false
+                                    onForward(detail)
+                                })
+                                DropdownMenuItem(text = { Text(if (detail.isUnread) "标为已读" else "标为未读") }, onClick = {
+                                    actionMenu = false
+                                    onToggleSeen(detail, ::notifyInSheet)
+                                })
+                                DropdownMenuItem(text = { Text("复制正文") }, onClick = {
+                                    actionMenu = false
+                                    copyWithSheetFeedback("邮件正文", detail.plainText, false)
+                                })
+                                DropdownMenuItem(text = { Text("删除") }, onClick = {
+                                    actionMenu = false
+                                    onRequestDelete(detail.uid)
+                                })
+                            }
+                        }
                     }
                 }
             }
