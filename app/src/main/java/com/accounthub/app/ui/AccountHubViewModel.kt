@@ -1027,6 +1027,11 @@ class AccountHubViewModel internal constructor(
         }
         val token = app.preferences.relayToken()
         if (oldPort != null) {
+            withContext(Dispatchers.IO) {
+                java.net.ServerSocket().use { socket ->
+                    socket.bind(java.net.InetSocketAddress("127.0.0.1", port))
+                }
+            }
             app.relay.stop()
             selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
         }

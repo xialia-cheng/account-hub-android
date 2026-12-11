@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -160,9 +161,10 @@ fun RelayScreen(
         mutableStateOf<RelaySelfTestResult?>(null)
     }
 
+    var notificationDenied by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> }
+    ) { granted -> notificationDenied = !granted }
 
     fun toggleWithPermission(active: Boolean, port: Int) {
         if (busy) return
@@ -172,6 +174,7 @@ fun RelayScreen(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
+            if (granted) notificationDenied = false
             if (!granted) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -273,7 +276,9 @@ fun RelayScreen(
                     TextButton(onClick = { onCopyText("本地网关错误", error, false) }) { Text("复制错误") }
                 }
 
-                state.relayForegroundWarning?.let { warning ->
+                val notificationWarning = "通知权限未开启，系统可能限制应用在后台持续运行。"
+                val warningMessage = state.relayForegroundWarning ?: notificationWarning.takeIf { isRunning && notificationDenied }
+                warningMessage?.let { warning ->
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(12.dp),
@@ -699,8 +704,8 @@ private fun RelaySwitch(checked: Boolean, enabled: Boolean, onCheckedChange: (Bo
     val currentChange by androidx.compose.runtime.rememberUpdatedState(onCheckedChange)
     var dragFraction by remember(checked, enabled) { mutableStateOf<Float?>(null) }
     val restingOffset by animateDpAsState(
-        targetValue = if (checked) travel else 0.dp,
-        animationSpec = tween(160, easing = HubMotion.FancyTransitionEasing),
+        targetValue = dragFraction?.let { travel * it } ?: if (checked) travel else 0.dp,
+        animationSpec = if (dragFraction == null) tween(160, easing = HubMotion.FancyTransitionEasing) else snap(),
         label = "relayThumb",
     )
     val outline = MaterialTheme.colorScheme.outline

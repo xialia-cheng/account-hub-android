@@ -44,6 +44,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -151,22 +152,26 @@ class RelayServer(
             }
         }
         try {
-            withContext(Dispatchers.IO) { engine.startSuspend(wait = false) }
-            val activePort = engine.engine.resolvedConnectors().firstOrNull()?.port
-                ?: error("Relay server failed to bind a local connector")
+            val activePort = withTimeoutOrNull(4_000) {
+                engine.startSuspend(wait = false)
+                engine.engine.resolvedConnectors().firstOrNull()?.port
+            } ?: throw IOException("Local gateway did not bind its port")
             server = engine
             serverScope = engineScope
             _runningPort.value = activePort
             activePort
         } catch (error: Exception) {
             withContext(NonCancellable + Dispatchers.IO) {
+                engineScope.cancel()
                 try {
-                    engine.stop(0, 1000)
+                    withTimeoutOrNull(2_000) { engine.stopSuspend(0, 1000) }
                 } catch (cleanup: Exception) {
                     if (cleanup !== error) error.addSuppressed(cleanup)
-                } finally {
-                    engineScope.cancel()
                 }
+            }
+            coroutineContext.ensureActive()
+            if (error is CancellationException) {
+                throw IOException("Local gateway could not start", error)
             }
             throw error
         }
@@ -175,7 +180,7 @@ class RelayServer(
     suspend fun stop() = lifecycle.withLock {
         val engine = server ?: return@withLock
         try {
-            withContext(NonCancellable + Dispatchers.IO) { engine.stop(100, 2000) }
+            withContext(NonCancellable + Dispatchers.IO) { engine.stopSuspend(100, 2000) }
         } finally {
             serverScope?.cancel()
             serverScope = null
