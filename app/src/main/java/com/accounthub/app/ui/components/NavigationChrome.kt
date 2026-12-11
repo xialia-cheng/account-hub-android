@@ -2,6 +2,7 @@ package com.accounthub.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -33,8 +35,6 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,7 +64,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.ui.theme.useStackedRows
 
-private val TopBarTriggerShape = RoundedCornerShape(16.dp)
 private val TopBarMenuShape = RoundedCornerShape(20.dp)
 
 enum class HubDestination(val label: String, val icon: ImageVector) {
@@ -90,7 +89,6 @@ data class TopMenuEntry(
 fun HubTopBar(
     current: HubDestination,
     pillLabel: String,
-    pillIcon: ImageVector,
     menuEntries: List<TopMenuEntry>,
     searchQuery: String,
     searchExpanded: Boolean,
@@ -102,10 +100,10 @@ fun HubTopBar(
     var menuExpanded by remember { mutableStateOf(false) }
     val titleInteraction = remember { MutableInteractionSource() }
     val titlePressed by titleInteraction.collectIsPressedAsState()
-    val titleScale = animateFloatAsState(
-        targetValue = if (titlePressed) 0.96f else 1f,
-        animationSpec = HubMotion.lessSpringySpec(),
-        label = "navTitleScale",
+    val titleTravel = animateFloatAsState(
+        targetValue = if (titlePressed) 1f else 0f,
+        animationSpec = tween(durationMillis = 160, easing = HubMotion.FancyTransitionEasing),
+        label = "navTitleTravel",
     )
     val chevronRotation = animateFloatAsState(
         targetValue = if (menuExpanded) 180f else 0f,
@@ -125,16 +123,9 @@ fun HubTopBar(
                     Row(
                         modifier = Modifier
                             .graphicsLayer {
-                                val s = titleScale.value
-                                scaleX = s
-                                scaleY = s
+                                translationY = titleTravel.value.dp.toPx()
                             }
                             .heightIn(min = 48.dp)
-                            .hubContainer(
-                                shape = TopBarTriggerShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                borderAlpha = 0.45f,
-                            )
                             .clickable(
                                 interactionSource = titleInteraction,
                                 indication = androidx.compose.material3.ripple(),
@@ -142,19 +133,12 @@ fun HubTopBar(
                                 haptics.click()
                                 menuExpanded = true
                             }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(end = 8.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = pillIcon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = pillLabel,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleLarge,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -323,11 +307,10 @@ fun HubBottomBar(
     current: HubDestination,
     onSelectDestination: (HubDestination) -> Unit,
     relayRunningPort: Int?,
-    hasUpdateAvailable: Boolean = false,
 ) {
     val haptics = rememberHubHaptics()
     val stacked = useStackedRows()
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    Surface(color = MaterialTheme.colorScheme.background) {
         Row(
             modifier = Modifier.fillMaxWidth()
                 .windowInsetsPadding(NavigationBarDefaults.windowInsets)
@@ -349,37 +332,20 @@ fun HubBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    val iconColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                    Box(
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                            .padding(horizontal = 12.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val showBadge = (destination == HubDestination.RELAY && relayRunningPort != null) ||
-                            (destination == HubDestination.SETTINGS && hasUpdateAvailable)
-                        if (showBadge) {
-                            BadgedBox(
-                                badge = {
-                                    Badge(
-                                        containerColor = if (destination == HubDestination.SETTINGS) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.tertiary
-                                        },
-                                    )
-                                },
-                            ) {
-                                Icon(destination.icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
-                            }
-                        } else {
-                            Icon(destination.icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
+                    val ink = MaterialTheme.colorScheme.onSurface
+                    val iconColor = if (selected) ink else MaterialTheme.colorScheme.onSurfaceVariant
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(destination.icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
+                        if (destination == HubDestination.RELAY && relayRunningPort != null) {
+                            Box(Modifier.align(Alignment.TopEnd).size(6.dp).background(com.accounthub.app.ui.theme.HubAccent, CircleShape))
                         }
                     }
                     Text(
                         destination.label,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
+                        color = iconColor,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
+                        ),
                         textAlign = TextAlign.Center,
                     )
                 }

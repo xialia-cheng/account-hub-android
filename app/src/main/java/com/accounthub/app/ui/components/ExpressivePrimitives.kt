@@ -86,7 +86,7 @@ object HubMotion {
 
     fun hubPageTransition(isForward: Boolean): ContentTransform = if (isForward) {
         slideInHorizontally(
-            animationSpec = tween(durationMillis = 240, easing = FancyTransitionEasing),
+            animationSpec = tween(durationMillis = 220, easing = FancyTransitionEasing),
             initialOffsetX = { fullWidth -> fullWidth / 7 },
         ) + fadeIn(tween(durationMillis = 160)) togetherWith
             slideOutHorizontally(
@@ -95,7 +95,7 @@ object HubMotion {
             ) + fadeOut(tween(durationMillis = 130))
     } else {
         slideInHorizontally(
-            animationSpec = tween(durationMillis = 240, easing = FancyTransitionEasing),
+            animationSpec = tween(durationMillis = 220, easing = FancyTransitionEasing),
             initialOffsetX = { fullWidth -> -fullWidth / 7 },
         ) + fadeIn(tween(durationMillis = 160)) togetherWith
             slideOutHorizontally(
@@ -172,13 +172,13 @@ fun Modifier.hubContainer(
         MaterialTheme.colorScheme.surfaceContainerLowest
     },
     borderAlpha: Float = 0.42f,
-    borderWidth: Dp = 0.75.dp,
+    borderWidth: Dp = Dp.Hairline,
 ): Modifier {
     val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = borderAlpha)
     return this
         .clip(shape)
         .background(color, shape)
-        .border(borderWidth, borderColor, shape)
+        .then(if (borderAlpha > 0f) Modifier.border(borderWidth, borderColor, shape) else Modifier)
 }
 
 fun Modifier.horizontalFadingEdge(
@@ -278,10 +278,10 @@ fun ExpressiveChip(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val pressScale = animateFloatAsState(
-        targetValue = if (pressed) 0.95f else 1f,
-        animationSpec = HubMotion.lessSpringySpec(),
-        label = "chipScale",
+    val pressTravel = animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = tween(160, easing = HubMotion.FancyTransitionEasing),
+        label = "chipTravel",
     )
     val shape = if (selected) ChipSelectedShape else ChipIdleShape
     val containerColorState = animateColorAsState(
@@ -314,9 +314,7 @@ fun ExpressiveChip(
         Row(
             modifier = modifier
                 .graphicsLayer {
-                    val s = pressScale.value
-                    scaleX = s
-                    scaleY = s
+                    translationY = pressTravel.value.dp.toPx()
                 }
                 .defaultMinSize(minHeight = 48.dp)
                 .clip(shape)

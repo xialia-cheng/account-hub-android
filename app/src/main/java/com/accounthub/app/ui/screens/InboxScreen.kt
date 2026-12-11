@@ -321,8 +321,7 @@ fun InboxScreen(
                             .fillMaxWidth()
                             .animateContentSize()
                             .padding(bottom = density.cardSpacing)
-                            .hubContainer(shape = HubShapes.standaloneCard)
-                            .padding(density.cardPadding),
+                            .padding(vertical = density.rowSpacing),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val hasMailProtocol = selectedPreset?.mail != null
@@ -544,12 +543,10 @@ fun InboxScreen(
                         key = { _, item -> "${selectedAccountId}_${item.uid}" },
                         contentType = { _, _ -> "mail_row" },
                     ) { index, header ->
-                        val shape = HubShapes.staticByIndex(index = index, size = filteredItems.size)
                         Column {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .hubContainer(shape = shape, borderAlpha = 0f)
                                     .clickable(
                                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                                         indication = ripple(),
@@ -799,7 +796,9 @@ private fun MailDetailSheet(
         mutableStateOf(if (hasHtml) MailBodyMode.HTML else MailBodyMode.PLAIN)
     }
     var showRemoteImages by remember(accountId, detail?.uid) { mutableStateOf(true) }
-    var darkReadMode by remember(accountId, detail?.uid) { mutableStateOf(false) }
+    val appDark = MaterialTheme.colorScheme.surface == com.accounthub.app.ui.theme.HubDarkCanvas
+    var readingOverride by remember(accountId, detail?.uid) { mutableStateOf<Boolean?>(null) }
+    val darkReadMode = readingOverride ?: appDark
     var detailsExpanded by rememberSaveable(accountId, header.uid) { mutableStateOf(false) }
     var actionMenu by remember { mutableStateOf(false) }
     val density = LocalHubDensity.current
@@ -969,7 +968,7 @@ private fun MailDetailSheet(
                                     )
                                     FilterChip(
                                         selected = darkReadMode,
-                                        onClick = { darkReadMode = !darkReadMode },
+                                        onClick = { readingOverride = !darkReadMode },
                                         label = { Text("暗色阅读") },
                                     )
                                 }
@@ -1129,10 +1128,10 @@ private fun MobileMailHtmlView(
         return
     }
 
-    val bgHex = if (darkReadMode) "#16181C" else "#FFFFFF"
-    val textColorHex = if (darkReadMode) "#E4E6EB" else "#1A1C1E"
-    val linkColorHex = if (darkReadMode) "#8AB4F8" else "#0B57D0"
-    val canvasColorInt = if (darkReadMode) AndroidColor.rgb(0x16, 0x18, 0x1C) else AndroidColor.WHITE
+    val bgHex = if (darkReadMode) "#08080A" else "#FFFFFF"
+    val textColorHex = if (darkReadMode) "#FFFFFF" else "#000000"
+    val linkColorHex = textColorHex
+    val canvasColorInt = if (darkReadMode) AndroidColor.rgb(0x08, 0x08, 0x0A) else AndroidColor.WHITE
     val fontSizeSp = MaterialTheme.typography.bodyMedium.fontSize.value
     val systemTextZoom = (LocalDensity.current.fontScale * 100).toInt()
     val wrappedHtml = remember(rawHtml, bgHex, textColorHex, linkColorHex, fontSizeSp, darkReadMode) {
