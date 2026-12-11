@@ -50,6 +50,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.accounthub.app.domain.model.Account
@@ -465,11 +468,13 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 haptics.click()
                                 openAccountPicker()
                             },
-                            modifier = Modifier.onSizeChanged { addAccountHeight = it.height },
+                            modifier = Modifier
+                                .onSizeChanged { addAccountHeight = it.height }
+                                .semantics { contentDescription = "添加账号" },
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                             icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                            text = { Text("添加账号") },
+                            text = { Text("添加账号", modifier = Modifier.clearAndSetSemantics {}) },
                         )
                     }
                 }

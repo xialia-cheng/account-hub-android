@@ -74,7 +74,8 @@ class CompactUiSmokeTest {
                     app.preferences.setTheme(if (size == FontScale.LARGE) ThemePreference.DARK else ThemePreference.LIGHT)
                 }
                 ActivityScenario.launch(MainActivity::class.java).use {
-                    val add = automation.bounds("添加账号", clickable = true)
+                    automation.awaitUi("compact-layout-very-long-fixture-address@example.test")
+                    val add = automation.bounds("添加账号", clickable = true, matchPart = true)
                     val settingsTab = automation.bounds("设置", clickable = true)
                     val maxGap = (24 * app.resources.displayMetrics.density).roundToInt()
                     assertTrue("Add account stays on the right", add.centerX() >= settingsTab.left)
