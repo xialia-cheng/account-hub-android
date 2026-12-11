@@ -9,6 +9,8 @@ import com.accounthub.app.data.local.RequestLogEntity
 import com.accounthub.app.data.local.hasAnySecret
 import com.accounthub.app.data.local.mergeCredentials
 import com.accounthub.app.data.preset.appJson
+import com.accounthub.app.domain.channel.Channel
+import com.accounthub.app.domain.mail.mailboxAddressKey
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.BillingProbe
@@ -42,6 +44,8 @@ interface AccountRepository {
         }
     }
     suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean
+    suspend fun replaceChannelCredentials(id: String, presetId: String, expected: Credentials, replacement: Credentials): Boolean =
+        find(id)?.presetId == presetId && replaceCredentials(id, expected, replacement)
     suspend fun updateQuotas(
         id: String,
         checkedAt: Long,
@@ -69,7 +73,15 @@ internal class RoomAccountRepository(
     override val credentialPresence: Flow<Map<String, Boolean>> = observedRows
         .map { rows ->
             rows.associate { row ->
-                val present = runCatching { decodeCredentials(row.credentialsJson).hasAnySecret() }.getOrDefault(false)
+                val present = runCatching {
+                    val credentials = decodeCredentials(row.credentialsJson)
+                    if (Channel.of(row.presetId) != null) {
+                        !credentials.channelAccessToken.isNullOrBlank() &&
+                            credentials.channelExpiresAt?.let { it > System.currentTimeMillis() } != false
+                    } else {
+                        credentials.hasAnySecret()
+                    }
+                }.getOrDefault(false)
                 row.id to present
             }
         }
@@ -93,6 +105,24 @@ internal class RoomAccountRepository(
         accountsDao.find(id)?.let { row ->
             row.toDomain() to decodeCredentials(row.credentialsJson)
         }
+
+    suspend fun mailboxAddresses(): Set<String> = buildSet {
+        accountsDao.mailboxAccounts().forEach { row ->
+            mailboxAddressKey(row.title)?.let(::add)
+            val username = runCatching { decodeCredentials(row.credentialsJson).username }.getOrNull()
+            mailboxAddressKey(username)?.let(::add)
+        }
+    }
+
+    suspend fun insertImportedMailbox(account: Account, credentials: Credentials): Boolean {
+        require(account.category == Category.EMAIL)
+        val address = requireNotNull(mailboxAddressKey(credentials.username))
+        return database.withTransaction {
+            if (address in mailboxAddresses()) return@withTransaction false
+            save(account, credentials)
+            true
+        }
+    }
 
     override suspend fun save(account: Account, credentials: Credentials?) {
         validateForSave(account)
@@ -150,8 +180,15 @@ internal class RoomAccountRepository(
     }
 
     override suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean =
+        replaceCredentials(id, expected, replacement, presetId = null)
+
+    override suspend fun replaceChannelCredentials(id: String, presetId: String, expected: Credentials, replacement: Credentials): Boolean =
+        replaceCredentials(id, expected, replacement, presetId)
+
+    private suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials, presetId: String?): Boolean =
         database.withTransaction {
             val row = accountsDao.find(id) ?: return@withTransaction false
+            if (presetId != null && row.presetId != presetId) return@withTransaction false
             val current = runCatching { decodeCredentials(row.credentialsJson) }.getOrNull()
                 ?: return@withTransaction false
             if (current != expected) return@withTransaction false
@@ -225,10 +262,35 @@ private fun Account.toEntity(credentialsJson: String) = AccountEntity(
     customBillingProbe?.let { appJson.encodeToString(it) },
 )
 
+private inline fun <reified T> decodeOrDefault(raw: String, fallback: T): T =
+    runCatching { appJson.decodeFromString<T>(raw) }.getOrDefault(fallback)
+
 private fun AccountEntity.toDomain() = Account(
-    id, presetId, title, Category.valueOf(category), AuthType.valueOf(authType), baseUrl,
-    planTier, expiryDateEpochMs, customNote, customGroup, popularityRank, lastCheckedAt, relayEnabled,
-    appJson.decodeFromString(poolIdsJson), appJson.decodeFromString(enabledRoutesJson), appJson.decodeFromString(modelAliasesJson),
-    BillingProbe.valueOf(billingProbeType), concurrencyLimit, http400TriggersCooldown, requestType, appJson.decodeFromString(quotasJson), appJson.decodeFromString(upstreamRoutesJson),
-    customBillingProbeJson?.let { appJson.decodeFromString<CustomBillingProbe>(it) },
+    id = id,
+    presetId = presetId,
+    title = title,
+    category = Category.entries.firstOrNull { it.name == category } ?: Category.API,
+    authType = AuthType.entries.firstOrNull { it.name == authType } ?: AuthType.API_KEY,
+    baseUrl = baseUrl,
+    planTier = planTier,
+    expiryDateEpochMs = expiryDateEpochMs,
+    customNote = customNote,
+    customGroup = customGroup,
+    popularityRank = popularityRank,
+    lastCheckedAt = lastCheckedAt,
+    relayEnabled = relayEnabled,
+    poolIds = decodeOrDefault(poolIdsJson, setOf("default")).filter(String::isNotBlank).toSet().ifEmpty { setOf("default") },
+    enabledRoutes = decodeOrDefault(enabledRoutesJson, emptySet()),
+    modelAliases = decodeOrDefault<Map<String, String>>(modelAliasesJson, emptyMap())
+        .filterKeys(String::isNotBlank)
+        .filterValues(String::isNotBlank),
+    billingProbeType = BillingProbe.entries.firstOrNull { it.name == billingProbeType } ?: BillingProbe.LOCAL,
+    concurrencyLimit = concurrencyLimit.coerceAtLeast(1),
+    http400TriggersCooldown = http400TriggersCooldown,
+    requestType = requestType.takeIf { it in setOf("standard", "agent") } ?: "standard",
+    quotas = decodeOrDefault(quotasJson, emptyList()),
+    upstreamRoutes = decodeOrDefault(upstreamRoutesJson, emptySet()),
+    customBillingProbe = customBillingProbeJson?.let { raw ->
+        runCatching { appJson.decodeFromString<CustomBillingProbe>(raw) }.getOrNull()
+    },
 )

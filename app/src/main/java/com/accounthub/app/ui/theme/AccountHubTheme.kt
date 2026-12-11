@@ -21,7 +21,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -96,51 +98,30 @@ private val StaticDarkColors = darkColorScheme(
 
 @Immutable
 data class HubDensity(
+    val pagePadding: Dp,
     val cardPadding: Dp,
     val cardSpacing: Dp,
     val sectionSpacing: Dp,
     val rowSpacing: Dp,
     val iconBadgeSize: Dp,
     val quotaBarHeight: Dp,
+    val largeText: Boolean = false,
 )
 
-val LocalHubDensity = staticCompositionLocalOf {
-    HubDensity(
-        cardPadding = 16.dp,
-        cardSpacing = 12.dp,
-        sectionSpacing = 12.dp,
-        rowSpacing = 8.dp,
-        iconBadgeSize = 40.dp,
-        quotaBarHeight = 8.dp,
-    )
-}
+val LocalHubDensity = staticCompositionLocalOf { densityFor(FontScale.DEFAULT) }
 
 fun densityFor(fontScale: FontScale): HubDensity = when (fontScale) {
-    FontScale.SMALL -> HubDensity(
-        cardPadding = 12.dp,
-        cardSpacing = 8.dp,
-        sectionSpacing = 8.dp,
-        rowSpacing = 6.dp,
-        iconBadgeSize = 36.dp,
-        quotaBarHeight = 6.dp,
-    )
-    FontScale.DEFAULT -> HubDensity(
-        cardPadding = 16.dp,
-        cardSpacing = 12.dp,
-        sectionSpacing = 12.dp,
-        rowSpacing = 8.dp,
-        iconBadgeSize = 40.dp,
-        quotaBarHeight = 8.dp,
-    )
-    FontScale.LARGE -> HubDensity(
-        cardPadding = 18.dp,
-        cardSpacing = 14.dp,
-        sectionSpacing = 16.dp,
-        rowSpacing = 10.dp,
-        iconBadgeSize = 44.dp,
-        quotaBarHeight = 10.dp,
-    )
+    FontScale.SMALL -> HubDensity(12.dp, 12.dp, 8.dp, 8.dp, 4.dp, 32.dp, 6.dp)
+    FontScale.DEFAULT -> HubDensity(16.dp, 14.dp, 10.dp, 10.dp, 6.dp, 36.dp, 7.dp)
+    FontScale.LARGE -> HubDensity(16.dp, 16.dp, 12.dp, 12.dp, 8.dp, 40.dp, 8.dp, largeText = true)
 }
+
+internal fun useStackedRows(widthDp: Int, systemFontScale: Float, largeText: Boolean): Boolean =
+    widthDp in 1..359 || systemFontScale >= 1.3f || largeText
+
+@Composable
+internal fun useStackedRows(): Boolean =
+    useStackedRows(LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale, LocalHubDensity.current.largeText)
 
 fun typographyFor(fontScale: FontScale): Typography {
     val factor = when (fontScale) {
@@ -150,10 +131,11 @@ fun typographyFor(fontScale: FontScale): Typography {
     }
     fun scaled(size: Float, line: Float, weight: FontWeight = FontWeight.Normal, letter: Float = 0f): TextStyle =
         TextStyle(
-            fontSize = (size * factor).sp,
-            lineHeight = (line * factor).sp,
+            fontSize = (size * factor).coerceAtLeast(if (size >= 14f) 14f else 12f).sp,
+            lineHeight = (line * factor).coerceAtLeast(16f).sp,
             fontWeight = weight,
             letterSpacing = letter.sp,
+            fontFeatureSettings = "tnum",
         )
     return Typography(
         headlineSmall = scaled(22f, 28f, FontWeight.SemiBold),
@@ -161,7 +143,7 @@ fun typographyFor(fontScale: FontScale): Typography {
         titleMedium = scaled(16f, 22f, FontWeight.SemiBold, 0.1f),
         titleSmall = scaled(14f, 20f, FontWeight.Medium, 0.1f),
         bodyLarge = scaled(15f, 22f, FontWeight.Normal, 0.15f),
-        bodyMedium = scaled(14f, 20f, FontWeight.Normal, 0.15f),
+        bodyMedium = scaled(16f, 22f, FontWeight.Normal, 0.15f),
         bodySmall = scaled(12f, 17f, FontWeight.Normal, 0.2f),
         labelLarge = scaled(14f, 20f, FontWeight.Medium, 0.1f),
         labelMedium = scaled(12f, 16f, FontWeight.Medium, 0.25f),
@@ -206,11 +188,12 @@ fun AccountHubTheme(
         darkTheme -> StaticDarkColors
         else -> StaticLightColors
     }
-    CompositionLocalProvider(LocalHubDensity provides densityFor(fontScale)) {
+    val pagePadding = if (LocalConfiguration.current.screenWidthDp >= 360) 20.dp else 16.dp
+    CompositionLocalProvider(LocalHubDensity provides densityFor(fontScale).copy(pagePadding = pagePadding, sectionSpacing = 16.dp)) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             typography = typographyFor(fontScale),
-            motionScheme = MotionScheme.expressive(),
+            motionScheme = MotionScheme.standard(),
             content = content,
         )
     }

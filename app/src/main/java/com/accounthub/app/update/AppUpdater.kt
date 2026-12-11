@@ -227,8 +227,10 @@ object AppUpdater {
             }
             targetFile.delete()
         }
+        val staleThresholdMs = System.currentTimeMillis() - 24L * 3600_000L
         updatesDir.listFiles()?.forEach { existing ->
-            if (existing.name != safeName && !existing.name.endsWith(".part")) {
+            val isStalePart = existing.name.endsWith(".part") && existing.lastModified() < staleThresholdMs
+            if ((existing.name != safeName && !existing.name.endsWith(".part")) || isStalePart) {
                 existing.delete()
             }
         }

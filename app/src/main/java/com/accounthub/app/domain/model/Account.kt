@@ -125,8 +125,18 @@ data class Credentials(
     val channelRegion: String? = null,
     /** 自定义域名邮箱 / 自建邮局的 IMAP/SMTP 协议参数（随 Credentials 加密 JSON 持久化）。 */
     val customMail: com.accounthub.app.data.preset.MailPreset? = null,
+    val importedOutlookSession: ImportedOutlookSession? = null,
 ) {
     override fun toString(): String = "Credentials([redacted])"
+}
+
+@Serializable
+data class ImportedOutlookSession(
+    val refreshToken: String,
+    val accessToken: String,
+    val expiresAt: Long?,
+) {
+    override fun toString(): String = "ImportedOutlookSession([redacted])"
 }
 
 @Serializable

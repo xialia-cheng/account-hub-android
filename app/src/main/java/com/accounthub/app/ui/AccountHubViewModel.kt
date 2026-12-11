@@ -1,7 +1,9 @@
 package com.accounthub.app.ui
 
 import android.content.Intent
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -12,17 +14,20 @@ import com.accounthub.app.domain.adapter.MailCapacity
 import com.accounthub.app.domain.adapter.MailCursor
 import com.accounthub.app.domain.adapter.MailPage
 import com.accounthub.app.domain.adapter.OAuthConfiguration
+import com.accounthub.app.domain.adapter.OutlookAuthorizationException
 import com.accounthub.app.domain.adapter.QuotaProbeResult
 import com.accounthub.app.domain.adapter.TotpGenerator
 import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.channel.ChannelSignIn
-import com.accounthub.app.domain.channel.ChannelTokens
-import com.accounthub.app.domain.channel.DeviceCodeChallenge
 import com.accounthub.app.domain.estimator.ModelRate
 import com.accounthub.app.domain.estimator.ResetDetector
 import com.accounthub.app.domain.estimator.TokenRunwayEstimator
+import com.accounthub.app.domain.mail.MailboxImportRow
+import com.accounthub.app.domain.mail.mailboxAddressKey
+import com.accounthub.app.domain.mail.parseMailboxImport
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
+import com.accounthub.app.domain.model.BillingProbe
 import com.accounthub.app.domain.model.Category
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.FontScale
@@ -30,18 +35,24 @@ import com.accounthub.app.domain.model.GroupBy
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.gateway.RelayForegroundService
+import com.accounthub.app.ui.components.HubDestination
 import com.accounthub.app.util.awaitResponse
+import com.accounthub.app.util.runSuspendCatching
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -54,6 +65,7 @@ import okhttp3.Request
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 @androidx.compose.runtime.Immutable
 data class ProviderCount(val id: String, val name: String, val count: Int)
@@ -78,6 +90,14 @@ data class MailboxUiState(
     val error: String? = null,
 )
 
+internal data class MailboxImportOutcome(
+    val message: String,
+    val account: Account? = null,
+    val needsAuthorization: Boolean = false,
+    val needsClientId: Boolean = false,
+    val canRetry: Boolean = false,
+)
+
 @androidx.compose.runtime.Immutable
 data class MailDetailSheetState(
     val accountId: String,
@@ -86,6 +106,10 @@ data class MailDetailSheetState(
     val detail: com.accounthub.app.domain.adapter.MailDetail? = null,
     val error: String? = null,
 )
+
+enum class RelayProgress { STARTING, STOPPING }
+
+internal data class HubNavigation(val destination: HubDestination, val mailboxId: String?)
 
 @androidx.compose.runtime.Immutable
 data class AccountHubUiState(
@@ -109,6 +133,8 @@ data class AccountHubUiState(
     val probeErrors: Map<String, String> = emptyMap(),
     val runningRelayPort: Int? = null,
     val savedRelayPort: Int = 18765,
+    val relayProgress: RelayProgress? = null,
+    val relayError: String? = null,
     val relayForegroundWarning: String? = null,
     val hasGithubUpdateToken: Boolean = false,
     val updateDownloadSource: com.accounthub.app.update.UpdateDownloadSource = com.accounthub.app.update.UpdateDownloadSource.DIRECT,
@@ -121,8 +147,36 @@ data class AccountHubUiState(
     val message: String? = null,
 )
 
-class AccountHubViewModel internal constructor(private val app: AccountHubApplication) : ViewModel() {
+class AccountHubViewModel internal constructor(
+    private val app: AccountHubApplication,
+    private val savedState: SavedStateHandle,
+) : ViewModel() {
     private val selection = MutableStateFlow(AccountHubUiState())
+    private val _navigation = MutableStateFlow(
+        HubNavigation(
+            HubDestination.entries.firstOrNull { it.name == savedState.get<String>("destination") } ?: HubDestination.ACCOUNTS,
+            savedState.get<String>("mailbox"),
+        ),
+    )
+    internal val navigation: StateFlow<HubNavigation> = _navigation
+
+    internal fun navigate(destination: HubDestination, mailboxId: String? = _navigation.value.mailboxId) {
+        if (destination != HubDestination.INBOX || mailboxId != _navigation.value.mailboxId) closeMailDetail()
+        savedState["destination"] = destination.name
+        savedState["mailbox"] = mailboxId
+        _navigation.value = HubNavigation(destination, mailboxId)
+    }
+
+    internal fun restoreMailDetail(accountId: String, items: List<com.accounthub.app.domain.adapter.MailHeader>) {
+        if (_mailDetailState.value != null) return
+        val uid = savedState.get<Long>("mailUid") ?: return
+        if (savedState.get<String>("mailAccount") == accountId) {
+            items.firstOrNull { it.uid == uid }?.let { openMailDetail(accountId, it) } ?: closeMailDetail()
+        } else {
+            closeMailDetail()
+        }
+    }
+
     private val _updateState = MutableStateFlow<com.accounthub.app.update.UpdateState>(
         com.accounthub.app.update.UpdateState.Idle,
     )
@@ -140,8 +194,12 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     private val relayLock = app.relayLock
     private val probeJobs = mutableMapOf<String, Job>()
     private val inboxJobs = mutableMapOf<String, Job>()
+    private val capacityJobs = mutableMapOf<String, Job>()
+    private val channelSignInJobs = mutableMapOf<String, Job>()
+    private val channelCallbacks = mutableMapOf<String, CompletableDeferred<String>>()
     private var mailDetailJob: Job? = null
     private var updateJob: Job? = null
+    private val updateGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val loopbackHttp = app.httpClient.newBuilder()
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -222,8 +280,6 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         checkForUpdates(silent = true)
     }
 
-    private val updateGeneration = java.util.concurrent.atomic.AtomicLong(0L)
-
     fun setGithubUpdateToken(raw: String) {
         operation("无法保存 GitHub Token") {
             app.preferences.setGithubUpdateToken(raw)
@@ -257,8 +313,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             if (!silent) {
                 _updateState.value = com.accounthub.app.update.UpdateState.Checking
             }
-            val token = app.preferences.githubUpdateToken()
             com.accounthub.app.util.runSuspendCatching {
+                val token = app.preferences.githubUpdateToken()
                 com.accounthub.app.update.AppUpdater.fetchLatestRelease(githubToken = token)
             }.onSuccess { release ->
                 if (updateGeneration.get() != generation) return@onSuccess
@@ -390,7 +446,15 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
 
     suspend fun saveAndVerify(account: Account, credentials: Credentials? = null): Result<Unit> =
         try {
+            val previous = app.repository.find(account.id)
             app.repository.save(account, credentials)
+            if (previous != null && (
+                    previous.baseUrl != account.baseUrl || previous.presetId != account.presetId || credentials?.apiKey != null
+                    )
+            ) {
+                probeJobs.remove(account.id)?.cancel()
+                clearDiscoveredModels(account.id)
+            }
             selection.update { it.copy(probeErrors = it.probeErrors - account.id) }
             Result.success(Unit)
         } catch (cancelled: CancellationException) {
@@ -425,7 +489,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     fun delete(id: String) = operation("无法删除账号") {
         probeJobs.remove(id)?.cancel()
         inboxJobs.remove(id)?.cancel()
-        channelPollJobs.remove(id)?.cancel()
+        capacityJobs.remove(id)?.cancel()
+        cancelChannelJob(id)
         if (_mailDetailState.value?.accountId == id) {
             closeMailDetail()
         }
@@ -434,6 +499,7 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             mailDetailCache.keys.removeAll { it.first == id }
         }
         app.relay.removeAccountState(id)
+        withContext(Dispatchers.IO) { app.channelUpstream.forgetQoderSession(id) }
         app.auth.cancel(id)
         app.repository.delete(id)
         selection.update {
@@ -448,6 +514,9 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         }
     }
 
+    suspend fun discoverApiModels(account: Account, enteredKey: String?): QuotaProbeResult =
+        app.quota.discoverModels(account, enteredKey)
+
     fun probe(id: String, discoverModels: Boolean = false) {
         if (probeJobs[id]?.isActive == true) return
         val job = viewModelScope.launch {
@@ -459,10 +528,17 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 )
             }
             try {
-                val result = app.quota.probe(id, discoverModels)
-                if (app.repository.find(id) != null) {
-                    app.relay.updateDiscoveredModels(id, result.modelIds)
-                    selection.update { it.copy(quotaResults = it.quotaResults + (id to result)) }
+                val account = app.repository.find(id) ?: return@launch
+                val channel = Channel.of(account.presetId)
+                if (discoverModels && channel != null) {
+                    val credentials = app.repository.credentials(id) ?: return@launch
+                    refreshChannelModels(account, channel, credentials)
+                } else {
+                    val result = app.quota.probe(id, discoverModels)
+                    if (app.repository.find(id) != null) {
+                        app.relay.updateDiscoveredModels(id, result.modelIds)
+                        selection.update { it.copy(quotaResults = it.quotaResults + (id to result)) }
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -503,6 +579,7 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 app.auth.finish(id, intent)
             }.onSuccess {
                 selection.update { it.copy(message = "OAuth 授权成功") }
+                refreshMailbox(id, fullReload = true)
             }.onFailure { err ->
                 selection.update { it.copy(message = err.message ?: "授权未完成，请重试") }
             }
@@ -545,13 +622,73 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         return TotpGenerator.generate(secret, nowSeconds)
     }
 
+    internal suspend fun previewMailboxImport(input: String): List<MailboxImportRow> =
+        withContext(Dispatchers.Default) {
+            parseMailboxImport(input, app.repository.mailboxAddresses())
+        }
+
+    internal suspend fun importMailbox(row: MailboxImportRow): MailboxImportOutcome {
+        require(row.issue == null)
+        val address = requireNotNull(row.address)
+        val preset = presets.firstOrNull { it.id == row.presetId && it.category == Category.EMAIL }
+        val mail = preset?.mail
+        if (preset == null || mail == null) return MailboxImportOutcome("此版本没有该邮箱的收件配置")
+        if (mailboxAddressKey(address) in app.repository.mailboxAddresses()) {
+            return MailboxImportOutcome("已存在，跳过")
+        }
+
+        val clientId = row.clientId
+        val refreshToken = row.refreshToken
+        val imported = if (preset.id == "outlook" && clientId != null && refreshToken != null) {
+            runSuspendCatching { app.auth.exchangeImportedOutlookToken(clientId, refreshToken) }.getOrElse {
+                return MailboxImportOutcome(
+                    message = (it as? OutlookAuthorizationException)?.message ?: "Microsoft 授权验证失败",
+                    canRetry = true,
+                )
+            }
+        } else {
+            null
+        }
+        val account = newAccount(preset, address)
+        val credentials = Credentials(username = address, oauthClientId = clientId, importedOutlookSession = imported)
+        if (!app.repository.insertImportedMailbox(account, credentials)) {
+            return MailboxImportOutcome("已存在，跳过")
+        }
+        if (imported == null) {
+            val message = if (preset.id == "outlook") {
+                "已添加，请完成 Microsoft OAuth 授权"
+            } else {
+                "已添加，请填写应用专用密码或授权码"
+            }
+            return MailboxImportOutcome(
+                message,
+                account,
+                needsAuthorization = true,
+                needsClientId = preset.id == "outlook" && clientId == null,
+            )
+        }
+
+        return runSuspendCatching {
+            app.mail.inbox(mail, credentials, oauthAccessToken = imported.accessToken)
+        }.fold(
+            onSuccess = { page ->
+                _mailboxStates.update { states ->
+                    states + (account.id to MailboxUiState(items = page.items, cursor = page.cursor, loadedOnce = true))
+                }
+                MailboxImportOutcome("已导入，收件验证通过", account)
+            },
+            onFailure = {
+                MailboxImportOutcome("已保存授权，收件验证失败，可打开收件箱重试", account)
+            },
+        )
+    }
+
     fun refreshMailbox(accountId: String, fullReload: Boolean = false) {
         inboxJobs.remove(accountId)?.cancel()
         val job = viewModelScope.launch {
-            var cursorToFetch: MailCursor? = null
+            val cursorToFetch = if (fullReload) null else _mailboxStates.value[accountId]?.cursor
             _mailboxStates.update { map ->
                 val cur = map[accountId] ?: MailboxUiState()
-                cursorToFetch = if (fullReload) null else cur.cursor
                 map + (accountId to cur.copy(loading = true, error = null))
             }
             try {
@@ -565,11 +702,12 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                         } else {
                             (cur.items + page.items).associateBy { it.uid }.values.toList()
                         }.sortedByDescending { it.uid }
+                        val stillBusy = capacityJobs[accountId]?.isActive == true
                         map + (
                             accountId to cur.copy(
                                 items = merged,
                                 cursor = page.cursor,
-                                loading = false,
+                                loading = stillBusy,
                                 loadedOnce = true,
                                 error = null,
                             )
@@ -578,9 +716,10 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 }.onFailure { err ->
                     _mailboxStates.update { map ->
                         val cur = map[accountId] ?: MailboxUiState()
+                        val stillBusy = capacityJobs[accountId]?.isActive == true
                         map + (
                             accountId to cur.copy(
-                                loading = false,
+                                loading = stillBusy,
                                 loadedOnce = true,
                                 error = err.message ?: "拉取邮件失败，请检查授权码或 OAuth 令牌",
                             )
@@ -591,9 +730,11 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 val self = coroutineContext[kotlinx.coroutines.Job]
                 if (inboxJobs[accountId] === self) {
                     inboxJobs.remove(accountId)
-                    _mailboxStates.update { map ->
-                        val cur = map[accountId]
-                        if (cur != null && cur.loading) map + (accountId to cur.copy(loading = false)) else map
+                    if (capacityJobs[accountId]?.isActive != true) {
+                        _mailboxStates.update { map ->
+                            val cur = map[accountId]
+                            if (cur != null && cur.loading) map + (accountId to cur.copy(loading = false)) else map
+                        }
                     }
                 }
             }
@@ -602,7 +743,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     }
 
     fun fetchMailCapacity(accountId: String) {
-        viewModelScope.launch {
+        capacityJobs.remove(accountId)?.cancel()
+        val job = viewModelScope.launch {
             _mailboxStates.update { map ->
                 val cur = map[accountId] ?: MailboxUiState()
                 map + (accountId to cur.copy(loading = true))
@@ -611,29 +753,36 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 com.accounthub.app.util.runSuspendCatching {
                     mailCapacity(accountId)
                 }.onSuccess { caps ->
+                    val stillBusy = inboxJobs[accountId]?.isActive == true
                     _mailboxStates.update { map ->
                         val cur = map[accountId] ?: MailboxUiState()
-                        map + (accountId to cur.copy(capacities = caps, loading = false, error = null))
+                        map + (accountId to cur.copy(capacities = caps, loading = stillBusy, error = null))
                     }
                     if (caps.isEmpty()) {
                         selection.update { it.copy(message = "该邮箱服务器未返回 IMAP QUOTA 容量信息") }
                     }
                 }.onFailure { err ->
+                    val stillBusy = inboxJobs[accountId]?.isActive == true
                     _mailboxStates.update { map ->
                         val cur = map[accountId] ?: MailboxUiState()
-                        map + (accountId to cur.copy(loading = false))
+                        map + (accountId to cur.copy(loading = stillBusy))
                     }
                     selection.update { it.copy(message = err.message ?: "查询邮箱容量失败") }
                 }
             } finally {
-                if (inboxJobs[accountId]?.isActive != true) {
-                    _mailboxStates.update { map ->
-                        val cur = map[accountId]
-                        if (cur != null && cur.loading) map + (accountId to cur.copy(loading = false)) else map
+                val self = coroutineContext[kotlinx.coroutines.Job]
+                if (capacityJobs[accountId] === self) {
+                    capacityJobs.remove(accountId)
+                    if (inboxJobs[accountId]?.isActive != true) {
+                        _mailboxStates.update { map ->
+                            val cur = map[accountId]
+                            if (cur != null && cur.loading) map + (accountId to cur.copy(loading = false)) else map
+                        }
                     }
                 }
             }
         }
+        capacityJobs[accountId] = job
     }
 
     fun openMailDetail(
@@ -641,6 +790,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         header: com.accounthub.app.domain.adapter.MailHeader,
         forceReload: Boolean = false,
     ) {
+        savedState["mailAccount"] = accountId
+        savedState["mailUid"] = header.uid
         mailDetailJob?.cancel()
         mailDetailJob = null
         val cached = if (forceReload) null else synchronized(mailDetailCacheLock) { mailDetailCache[accountId to header.uid] }
@@ -699,6 +850,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     }
 
     fun closeMailDetail() {
+        savedState.remove<String>("mailAccount")
+        savedState.remove<Long>("mailUid")
         mailDetailJob?.cancel()
         mailDetailJob = null
         _mailDetailState.value = null
@@ -821,14 +974,41 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         val accountTitle: String,
     )
 
-    fun setRelay(active: Boolean, port: Int = 18765) = operation("无法切换本地网关，请检查端口是否冲突") {
-        updateRelay(active, port)
+    fun setRelay(active: Boolean, port: Int = 18765) {
+        val progress = if (active) RelayProgress.STARTING else RelayProgress.STOPPING
+        val previous = selection.getAndUpdate { current ->
+            if (current.relayProgress == null) current.copy(relayProgress = progress, relayError = null) else current
+        }
+        if (previous.relayProgress != null) return
+        viewModelScope.launch {
+            try {
+                updateRelay(active, port)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val running = app.relay.runningPort
+                val result = if (running == null) "网关已停止" else "网关仍在端口 $running 运行"
+                selection.update { it.copy(relayError = "无法切换本地网关，请检查端口设置。$result。") }
+            } finally {
+                selection.update { it.copy(relayProgress = null) }
+            }
+        }
     }
 
     suspend fun relayToken(): String = app.preferences.relayToken()
 
     suspend fun checkRelayHealth(port: Int): RelaySelfTestResult = withContext(Dispatchers.IO) {
-        val token = app.preferences.relayToken()
+        val token = com.accounthub.app.util.runSuspendCatching { app.preferences.relayToken() }
+            .getOrElse { err ->
+                return@withContext RelaySelfTestResult(
+                    healthOk = false,
+                    healthCode = -1,
+                    modelsOk = false,
+                    modelsCode = -1,
+                    modelCount = 0,
+                    detail = "读取本地网关令牌失败：${err.message ?: "Keystore 异常"}",
+                )
+            }
         val origin = "http://127.0.0.1:$port"
         val healthCode = com.accounthub.app.util.runSuspendCatching {
             loopbackHttp.newCall(Request.Builder().url("$origin/health").get().build()).awaitResponse().use { it.code }
@@ -902,12 +1082,16 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
             return@withLock
         }
+        val token = app.preferences.relayToken()
         if (oldPort != null) {
+            withContext(Dispatchers.IO) {
+                java.net.ServerSocket().use { socket ->
+                    socket.bind(java.net.InetSocketAddress("127.0.0.1", port))
+                }
+            }
             app.relay.stop()
-            RelayForegroundService.stop(app)
             selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
         }
-        val token = app.preferences.relayToken()
         try {
             val running = app.relay.start(port, token)
             app.preferences.setRelay(true, running)
@@ -938,6 +1122,7 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
                 app.preferences.setRelay(true, restoredPort)
                 selection.update { it.copy(runningRelayPort = restoredPort, relayForegroundWarning = restoredWarning) }
             } else {
+                if (oldPort != null) RelayForegroundService.stop(app)
                 app.preferences.setRelay(false, oldPort ?: port)
                 selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
             }
@@ -947,127 +1132,94 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
 
     // ---------------------------------------------------------- 订阅通道登录
 
-    private val channelPollJobs = mutableMapOf<String, Job>()
+    fun startChannelSignIn(id: String) = runChannelJob(id) {
+        val (account, credentials) = app.repository.findWithCredentials(id) ?: return@runChannelJob
+        val channel = Channel.of(account.presetId) ?: return@runChannelJob
+        val step = withContext(Dispatchers.IO) { app.channelSignIn.begin(channel, credentials.channelRegion) }
+        setChannelStep(id, step)
+        val tokens = when (step) {
+            is ChannelSignIn.AwaitingCode -> {
+                val callback = CompletableDeferred<String>()
+                channelCallbacks[id] = callback
+                val raw = callback.await()
+                setChannelStep(id, ChannelSignIn.Starting)
+                withContext(Dispatchers.IO) { app.channelSignIn.finishPkce(channel, step, raw) }
+            }
 
-    /**
-     * 发起一次订阅通道登录。
-     *
-     * 三种流程的第一步不同，但都写进 [AccountHubUiState.channelSignIn]，界面按类型渲染。
-     */
-    fun startChannelSignIn(id: String) = operation("无法发起登录，请检查网络") {
-        channelPollJobs.remove(id)?.cancel()
-        val account = app.repository.find(id) ?: return@operation
-        val channel = Channel.of(account.presetId) ?: return@operation
-        selection.update { it.copy(channelSignIn = it.channelSignIn - id) }
-        val step = withContext(Dispatchers.IO) { app.channelSignIn.begin(channel) }
-        selection.update { it.copy(channelSignIn = it.channelSignIn + (id to step)) }
-        when (step) {
-            is ChannelSignIn.AwaitingDevice -> pollChannelDevice(id, channel, step.challenge)
-            is ChannelSignIn.AwaitingPoll -> pollChannelPkce(id, channel, step)
-            else -> Unit
+            is ChannelSignIn.AwaitingDevice -> app.channelAuth.pollDeviceToken(channel, step.challenge)
+            is ChannelSignIn.AwaitingPoll -> app.channelAuth.pollPkceToken(channel, step.verifier, step.nonce, region = credentials.channelRegion)
+            else -> return@runChannelJob
         }
+        val saved = withContext(Dispatchers.IO) { app.channelSignIn.normalize(channel, tokens) }
+        saveAndVerifyChannel(
+            account,
+            channel,
+            credentials,
+            credentials.copy(
+                channelAccessToken = saved.accessToken,
+                channelRefreshToken = saved.refreshToken,
+                channelExpiresAt = saved.expiresAtEpochMs,
+            ),
+        )
     }
 
-    /** 轮询式 PKCE（Qoder）：用户在网页授权，这边等 token 落地。 */
-    private fun pollChannelPkce(id: String, channel: Channel, step: ChannelSignIn.AwaitingPoll) {
-        channelPollJobs.remove(id)?.cancel()
-        channelPollJobs[id] = viewModelScope.launch {
-            try {
-                val tokens = app.channelAuth.pollPkceToken(channel, step.verifier, step.nonce)
-                persistChannelTokens(id, channel, tokens)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                val reason = error.message?.takeIf(String::isNotBlank) ?: "登录失败"
-                selection.update { it.copy(channelSignIn = it.channelSignIn + (id to ChannelSignIn.Failed(reason))) }
-            } finally {
-                val self = coroutineContext[Job]
-                if (channelPollJobs[id] === self) channelPollJobs.remove(id)
+    fun submitChannelCode(id: String, raw: String) {
+        channelCallbacks[id]?.complete(raw)
+    }
+
+    fun submitChannelToken(id: String, token: String) = runChannelJob(id) {
+        val cleaned = token.trim().let { raw ->
+            when {
+                raw.startsWith("Bearer ", ignoreCase = true) -> raw.substring(7).trim()
+                raw.startsWith("Cloud-IDE-JWT ", ignoreCase = true) -> raw.substring(14).trim()
+                else -> raw
             }
         }
+        require(com.accounthub.app.util.isValidHeaderSecret(cleaned)) {
+            "Token 不能为空，也不能包含非法字符或换行"
+        }
+        val (account, credentials) = app.repository.findWithCredentials(id) ?: return@runChannelJob
+        val channel = Channel.of(account.presetId) ?: return@runChannelJob
+        saveAndVerifyChannel(
+            account,
+            channel,
+            credentials,
+            credentials.copy(
+                channelAccessToken = cleaned,
+                channelRefreshToken = null,
+                channelExpiresAt = null,
+            ),
+        )
     }
 
-    /** 设备码轮询在后台跑，成功即写库。 */
-    private fun pollChannelDevice(id: String, channel: Channel, challenge: DeviceCodeChallenge) {
-        channelPollJobs.remove(id)?.cancel()
-        channelPollJobs[id] = viewModelScope.launch {
-            try {
-                val tokens = app.channelAuth.pollDeviceToken(channel, challenge)
-                persistChannelTokens(id, channel, tokens)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                val reason = error.message?.takeIf(String::isNotBlank) ?: "登录失败"
-                selection.update { it.copy(channelSignIn = it.channelSignIn + (id to ChannelSignIn.Failed(reason))) }
-            } finally {
-                val self = coroutineContext[Job]
-                if (channelPollJobs[id] === self) channelPollJobs.remove(id)
+    fun setChannelRegion(id: String, region: String?) = runChannelJob(id) {
+        val (account, credentials) = app.repository.findWithCredentials(id) ?: return@runChannelJob
+        if (credentials.channelRegion != region) {
+            check(app.repository.replaceChannelCredentials(id, account.presetId, credentials, credentials.copy(channelRegion = region))) {
+                "账号凭证已更改，请重新选择区域"
             }
+            clearDiscoveredModels(id)
         }
-    }
-
-    /** PKCE：用户粘回回调地址或授权码。 */
-    fun submitChannelCode(id: String, raw: String) = operation("授权码兑换失败，请重新发起登录") {
-        val pending = selection.value.channelSignIn[id] as? ChannelSignIn.AwaitingCode ?: return@operation
-        val account = app.repository.find(id) ?: return@operation
-        val channel = Channel.of(account.presetId) ?: return@operation
-        val tokens = withContext(Dispatchers.IO) {
-            app.channelSignIn.finishPkce(channel, pending, raw)
-        }
-        persistChannelTokens(id, channel, tokens)
-    }
-
-    /** 手填 token 的通道。 */
-    fun submitChannelToken(id: String, token: String, region: String?) = operation("Token 保存失败") {
-        val account = app.repository.find(id) ?: return@operation
-        val channel = Channel.of(account.presetId) ?: return@operation
-        val cleaned = token.trim()
-            .let { raw ->
-                when {
-                    raw.startsWith("Bearer ", ignoreCase = true) -> raw.substring(7).trim()
-                    raw.startsWith("Cloud-IDE-JWT ", ignoreCase = true) -> raw.substring(14).trim()
-                    else -> raw
-                }
-            }
-        if (cleaned.isNotBlank() && !com.accounthub.app.util.isValidHeaderSecret(cleaned)) {
-            throw IllegalArgumentException("Token 包含非法换行或控制字符，请重新复制")
-        }
-        val existing = app.repository.credentials(id) ?: Credentials()
-        val next = app.channelSignIn.manualCredentials(cleaned, region).let { manual ->
-            existing.copy(
-                channelAccessToken = manual.channelAccessToken ?: existing.channelAccessToken,
-                channelRegion = region ?: existing.channelRegion,
-            )
-        }
-        if (next.channelAccessToken.isNullOrBlank()) throw IllegalArgumentException("Token 不能为空")
-        app.repository.save(account, next)
         selection.update {
             it.copy(
-                channelSignIn = it.channelSignIn + (id to ChannelSignIn.Done(null)),
-                channelRegions = if (next.channelRegion == null) {
-                    it.channelRegions - id
-                } else {
-                    it.channelRegions + (id to next.channelRegion)
-                },
+                channelSignIn = it.channelSignIn - id,
+                channelRegions = if (region == null) it.channelRegions - id else it.channelRegions + (id to region),
             )
         }
-        // 填完立刻验一次，失败就把原因摊给用户，免得以为存上了。
-        verifyChannel(id, channel)
     }
 
-    /** 切换国内 / 国际区。 */
-    fun setChannelRegion(id: String, region: String?) = operation("无法保存区域") {
-        val account = app.repository.find(id) ?: return@operation
-        val existing = app.repository.credentials(id) ?: Credentials()
-        app.repository.save(account, existing.copy(channelRegion = region))
-        selection.update {
-            it.copy(channelRegions = if (region == null) it.channelRegions - id else it.channelRegions + (id to region))
-        }
+    fun verifySavedChannel(id: String) = runChannelJob(id) {
+        val (account, credentials) = app.repository.findWithCredentials(id) ?: return@runChannelJob
+        val channel = Channel.of(account.presetId) ?: return@runChannelJob
+        check(!credentials.channelAccessToken.isNullOrBlank()) { "请先登录此通道" }
+        verifyChannel(account, channel, credentials)
     }
 
     fun loadChannelRegion(id: String) {
         viewModelScope.launch {
-            val region = app.repository.credentials(id)?.channelRegion
+            val region = com.accounthub.app.util.runSuspendCatching {
+                app.repository.credentials(id)?.channelRegion
+            }.getOrNull()
             selection.update {
                 it.copy(channelRegions = if (region == null) it.channelRegions - id else it.channelRegions + (id to region))
             }
@@ -1075,53 +1227,139 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     }
 
     fun cancelChannelSignIn(id: String) {
-        channelPollJobs.remove(id)?.cancel()
+        cancelChannelJob(id)
         selection.update { it.copy(channelSignIn = it.channelSignIn - id) }
     }
 
-    /** 把换到的 token 写库，然后跑一次连通性检查。 */
-    private suspend fun persistChannelTokens(id: String, channel: Channel, tokens: ChannelTokens) {
-        val account = app.repository.find(id) ?: return
-        val existing = app.repository.credentials(id) ?: Credentials()
-        val saved = app.channelSignIn.normalize(channel, tokens)
-        val merged = existing.copy(
-            channelAccessToken = saved.accessToken,
-            channelRefreshToken = saved.refreshToken ?: existing.channelRefreshToken,
-            channelExpiresAt = saved.expiresAtEpochMs,
-        )
-        app.repository.save(account, merged)
-        selection.update {
-            it.copy(channelSignIn = it.channelSignIn + (id to ChannelSignIn.Done(saved.expiresAtEpochMs)))
+    fun discardUnauthenticatedChannelDraft(id: String) {
+        cancelChannelSignIn(id)
+        viewModelScope.launch {
+            com.accounthub.app.util.runSuspendCatching {
+                val creds = app.repository.credentials(id)
+                if (creds == null || (creds.channelAccessToken.isNullOrBlank() && creds.channelRefreshToken.isNullOrBlank())) {
+                    app.relay.removeAccountState(id)
+                    app.repository.delete(id)
+                }
+            }
+            selection.update {
+                it.copy(channelRegions = it.channelRegions - id, probeErrors = it.probeErrors - id)
+            }
         }
-        verifyChannel(id, channel)
     }
 
-    /** 用一次最小请求确认 token 真能用；错误写进 probeErrors。 */
-    private fun verifyChannel(id: String, channel: Channel, model: String? = null) {
-        viewModelScope.launch {
+    private fun runChannelJob(id: String, block: suspend () -> Unit): Job {
+        cancelChannelJob(id)
+        setChannelStep(id, ChannelSignIn.Starting)
+        selection.update { it.copy(probeErrors = it.probeErrors - id) }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                val stored = app.repository.findWithCredentials(id)
-                val credentials = stored?.second
-                val target = model ?: stored?.first?.modelAliases?.values?.firstOrNull() ?: DEFAULT_PROBE_MODEL
-                if (credentials == null || credentials.channelAccessToken.isNullOrBlank()) return@launch
-                val reason = withContext(Dispatchers.IO) {
-                    app.channelUpstream.probe(channel, id, credentials, target)
-                }
-                selection.update {
-                    it.copy(
-                        probeErrors = if (reason.isNullOrBlank()) {
-                            it.probeErrors - id
-                        } else {
-                            it.probeErrors + (id to reason)
-                        },
-                    )
-                }
+                block()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                val reason = error.message?.takeIf(String::isNotBlank) ?: "连通性检查失败"
+                coroutineContext.ensureActive()
+                setChannelStep(id, ChannelSignIn.Failed(error.message ?: "登录失败"))
+            } finally {
+                if (channelSignInJobs[id] === coroutineContext[Job]) {
+                    channelSignInJobs.remove(id)
+                    channelCallbacks.remove(id)
+                }
+            }
+        }
+        channelSignInJobs[id] = job
+        job.start()
+        return job
+    }
+
+    private fun cancelChannelJob(id: String) {
+        channelSignInJobs.remove(id)?.cancel()
+        channelCallbacks.remove(id)?.cancel()
+    }
+
+    private fun setChannelStep(id: String, step: ChannelSignIn) = selection.update {
+        it.copy(channelSignIn = it.channelSignIn + (id to step))
+    }
+
+    private suspend fun saveAndVerifyChannel(
+        account: Account,
+        channel: Channel,
+        expected: Credentials,
+        replacement: Credentials,
+    ) {
+        val id = account.id
+        if (channel == Channel.QODER) {
+            setChannelStep(id, ChannelSignIn.Starting)
+            withContext(Dispatchers.IO) {
+                app.channelUpstream.forgetQoderSession(id)
+                app.channelUpstream.validateQoderCredential(id, replacement)
+            }
+        }
+        val current = app.repository.find(id)
+        coroutineContext.ensureActive()
+        check(
+            current != null && current.presetId == account.presetId &&
+                app.repository.replaceChannelCredentials(id, account.presetId, expected, replacement),
+        ) {
+            "账号或凭证已更改，请重新发起登录"
+        }
+        clearDiscoveredModels(id)
+        if (channel.upstream.modelsPath != null) {
+            setChannelStep(id, ChannelSignIn.Done(replacement.channelExpiresAt, ChannelSignIn.Verification.NeedsModel))
+            val discovery = com.accounthub.app.util.runSuspendCatching { refreshChannelModels(current, channel, replacement) }
+            val failure = discovery.exceptionOrNull()
+            if (failure != null) {
+                val reason = failure.message ?: "模型列表获取失败"
                 selection.update { it.copy(probeErrors = it.probeErrors + (id to reason)) }
             }
+            if (!matchesChannelCredentials(current, replacement) || current.modelAliases.isEmpty()) return
+        }
+        verifyChannel(current, channel, replacement)
+    }
+
+    private suspend fun refreshChannelModels(account: Account, channel: Channel, credentials: Credentials) {
+        val models = app.channelUpstream.discoverModels(channel, account.id, credentials)
+        if (!matchesChannelCredentials(account, credentials)) return
+        val result = QuotaProbeResult(BillingProbe.LOCAL, modelIds = models, isModelListAvailable = true)
+        app.relay.updateDiscoveredModels(account.id, models)
+        selection.update { it.copy(quotaResults = it.quotaResults + (account.id to result)) }
+    }
+
+    private suspend fun matchesChannelCredentials(account: Account, credentials: Credentials): Boolean {
+        val current = app.repository.findWithCredentials(account.id) ?: return false
+        return current.first.presetId == account.presetId && current.second == credentials
+    }
+
+    private fun clearDiscoveredModels(id: String) {
+        app.relay.updateDiscoveredModels(id, emptyList())
+        selection.update { it.copy(quotaResults = it.quotaResults - id) }
+    }
+
+    private suspend fun verifyChannel(account: Account, channel: Channel, credentials: Credentials) {
+        val id = account.id
+        val model = account.modelAliases.values.firstOrNull(String::isNotBlank)
+            ?: selection.value.quotaResults[id]?.modelIds?.firstOrNull(String::isNotBlank)
+        val endsAt = credentials.channelExpiresAt
+        if (model == null) {
+            setChannelStep(id, ChannelSignIn.Done(endsAt, ChannelSignIn.Verification.NeedsModel))
+            return
+        }
+        setChannelStep(id, ChannelSignIn.Done(endsAt, ChannelSignIn.Verification.Checking))
+        val reason = com.accounthub.app.util.runSuspendCatching {
+            withContext(Dispatchers.IO) { app.channelUpstream.probe(channel, id, credentials, model) }
+        }.getOrElse { it.message ?: "连通性检查失败" }
+        if (app.repository.credentials(id) != credentials) {
+            selection.update { it.copy(channelSignIn = it.channelSignIn - id) }
+            return
+        }
+        val verification = if (reason == null) {
+            ChannelSignIn.Verification.Passed
+        } else {
+            ChannelSignIn.Verification.Failed(reason)
+        }
+        setChannelStep(id, ChannelSignIn.Done(endsAt, verification))
+        selection.update { current ->
+            val errors = if (reason == null) current.probeErrors - id else current.probeErrors + (id to reason)
+            current.copy(probeErrors = errors)
         }
     }
 
@@ -1136,9 +1374,7 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     }
 
     companion object {
-        private const val DEFAULT_PROBE_MODEL = "gpt-4o-mini"
-
         internal fun factory(app: AccountHubApplication) =
-            viewModelFactory { initializer { AccountHubViewModel(app) } }
+            viewModelFactory { initializer { AccountHubViewModel(app, createSavedStateHandle()) } }
     }
 }

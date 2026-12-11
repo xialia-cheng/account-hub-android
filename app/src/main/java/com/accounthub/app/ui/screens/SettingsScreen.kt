@@ -1,25 +1,25 @@
 package com.accounthub.app.ui.screens
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Close
@@ -37,10 +37,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,27 +53,35 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.accounthub.app.BuildConfig
+import com.accounthub.app.domain.model.Category
 import com.accounthub.app.domain.model.FontScale
 import com.accounthub.app.ui.ThemePreference
+import com.accounthub.app.ui.components.AdaptivePair
+import com.accounthub.app.ui.components.HubDisclosureRow
 import com.accounthub.app.ui.components.HubSegmentedControl
 import com.accounthub.app.ui.components.HubShapes
+import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.allImportGuideSections
+import com.accounthub.app.ui.components.asText
 import com.accounthub.app.ui.components.description
 import com.accounthub.app.ui.components.displayLabel
+import com.accounthub.app.ui.components.errorGuideSections
 import com.accounthub.app.ui.components.hubContainer
+import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
+import com.accounthub.app.ui.theme.useStackedRows
 import com.accounthub.app.update.AppUpdater
 import com.accounthub.app.update.DEFAULT_CN_UPDATE_MIRRORS
 import com.accounthub.app.update.GITHUB_RELEASES_WEB_URL
@@ -101,198 +109,137 @@ fun SettingsScreen(
     onSaveCustomUpdateMirror: (String) -> Unit,
     onInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenTutorial: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
-    var showGuideDialog by remember { mutableStateOf(false) }
+    val stacked = useStackedRows()
+    var themeOpen by rememberSaveable { mutableStateOf(false) }
+    var fontsOpen by rememberSaveable { mutableStateOf(false) }
+    var updateOpen by rememberSaveable { mutableStateOf(false) }
+    var aboutOpen by rememberSaveable { mutableStateOf(false) }
+    val updateLabel = when (updateState) {
+        UpdateState.Idle -> "v${BuildConfig.VERSION_NAME}"
+        UpdateState.Checking -> "正在检查"
+        is UpdateState.UpToDate -> "已是最新"
+        is UpdateState.Available -> "可更新至 ${updateState.release.tagName}"
+        is UpdateState.Downloading -> "下载中"
+        is UpdateState.ReadyToInstall -> "待安装"
+        is UpdateState.Error -> "更新失败"
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        contentPadding = PaddingValues(start = density.pagePadding, end = density.pagePadding, top = 4.dp, bottom = density.pagePadding),
+        verticalArrangement = Arrangement.spacedBy(density.sectionSpacing),
     ) {
-        item(key = "app_update_card", contentType = "settings_card") {
-            AppUpdateCard(
-                updateState = updateState,
-                hasGithubUpdateToken = hasGithubUpdateToken,
-                updateDownloadSource = updateDownloadSource,
-                customUpdateMirror = customUpdateMirror,
-                shape = HubShapes.staticByIndex(index = 0, size = 5),
-                onCheckUpdate = onCheckUpdate,
-                onDownloadUpdate = onDownloadUpdate,
-                onCancelUpdate = onCancelUpdate,
-                onSaveGithubToken = onSaveGithubToken,
-                onSelectUpdateDownloadSource = onSelectUpdateDownloadSource,
-                onSaveCustomUpdateMirror = onSaveCustomUpdateMirror,
-                onInstallApk = onInstallApk,
-                onOpenUrl = onOpenUrl,
-            )
-        }
-
-        item(key = "theme_card", contentType = "settings_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 1, size = 5))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("外观主题", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        "已启用 Android 12+ Material You 动态配色与 tonal 分层容器。"
+        item(key = "appearance") {
+            SettingsPanel("外观") {
+                HubDisclosureRow("主题", theme.displayLabel(), themeOpen) { themeOpen = !themeOpen }
+                if (themeOpen) {
+                    if (stacked) {
+                        ThemePreference.entries.forEach { option ->
+                            FilterChip(selected = option == theme, onClick = { onSelectTheme(option) }, label = { Text(option.displayLabel()) })
+                        }
                     } else {
-                        "当前系统采用静态 Material 3 tonal 配色方案。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HubSegmentedControl(
-                    options = ThemePreference.entries,
-                    selected = theme,
-                    labelOf = { it.displayLabel() },
-                    onSelect = onSelectTheme,
-                    fillWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-
-        item(key = "font_scale_card", contentType = "settings_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 2, size = 5))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("字号与排版密度", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = fontScale.description(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HubSegmentedControl(
-                    options = FontScale.entries,
-                    selected = fontScale,
-                    labelOf = { it.displayLabel() },
-                    onSelect = onSelectFontScale,
-                    fillWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hubContainer(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            borderAlpha = 0.22f,
-                        )
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "实时排版预览",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Claude Code · Max 20x",
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "82%",
-                            style = MaterialTheme.typography.titleSmall.tabularNumbers.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false,
+                        HubSegmentedControl(
+                            options = ThemePreference.entries,
+                            selected = theme,
+                            labelOf = { it.displayLabel() },
+                            onSelect = onSelectTheme,
+                            fillWidth = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    LinearProgressIndicator(
-                        progress = { 0.82f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(density.quotaBarHeight)
-                            .clip(RoundedCornerShape(99.dp)),
+                }
+                HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
+                HubDisclosureRow("字号", fontScale.displayLabel(), fontsOpen) { fontsOpen = !fontsOpen }
+                if (fontsOpen) {
+                    HubSegmentedControl(
+                        options = FontScale.entries,
+                        selected = fontScale,
+                        labelOf = { it.displayLabel() },
+                        onSelect = onSelectFontScale,
+                        fillWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Text(fontScale.description(), style = MaterialTheme.typography.bodySmall)
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .hubContainer(shape = RoundedCornerShape(12.dp))
+                            .padding(density.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProviderIconBadge("gmail", Category.EMAIL, size = 28.dp)
+                            Column {
+                                Text("Gmail", style = MaterialTheme.typography.titleSmall)
+                                Text("账号预览 · IMAP 已配置", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
+                        Text("收件箱预览", style = MaterialTheme.typography.titleSmall)
+                        Text("发件人 · 10:24", style = MaterialTheme.typography.bodySmall.tabularNumbers)
+                    }
+                }
+            }
+        }
+        item(key = "updates") {
+            SettingsPanel("更新") {
+                HubDisclosureRow("应用更新", updateLabel, updateOpen) { updateOpen = !updateOpen }
+                if (updateOpen || updateState is UpdateState.Downloading || updateState is UpdateState.ReadyToInstall) {
+                    AppUpdateCard(
+                        updateState = updateState,
+                        hasGithubUpdateToken = hasGithubUpdateToken,
+                        shape = HubShapes.standaloneCard,
+                        onCheckUpdate = onCheckUpdate,
+                        onDownloadUpdate = onDownloadUpdate,
+                        onCancelUpdate = onCancelUpdate,
+                        onSaveGithubToken = onSaveGithubToken,
+                        updateDownloadSource = updateDownloadSource,
+                        customUpdateMirror = customUpdateMirror,
+                        onSelectUpdateDownloadSource = onSelectUpdateDownloadSource,
+                        onSaveCustomUpdateMirror = onSaveCustomUpdateMirror,
+                        onInstallApk = onInstallApk,
+                        onOpenUrl = onOpenUrl,
+                    )
+                }
+            }
+        }
+        item(key = "help_and_security") {
+            SettingsPanel("帮助与安全") {
+                TextButton(
+                    onClick = onOpenTutorial,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("教程与排错")
+                }
+                HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
+                HubDisclosureRow("关于账号中枢", "v${BuildConfig.VERSION_NAME}", aboutOpen) { aboutOpen = !aboutOpen }
+                if (aboutOpen) {
+                    Text("构建 ${BuildConfig.VERSION_CODE}", style = MaterialTheme.typography.bodySmall.tabularNumbers)
                     Text(
-                        text = "5小时额度（估算） · 3小时18分后重置",
-                        style = MaterialTheme.typography.bodySmall.tabularNumbers,
+                        "凭证由 Android Keystore 加密保存。网关仅监听本机。导出配置通过 POCKET_RELAY_TOKEN 引用令牌。",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
-
-        item(key = "import_guide_card", contentType = "settings_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 3, size = 5))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("全量导入教程", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = "覆盖邮箱应用密码、OAuth 2.0、网页会员 2FA、官方 API、中转站自定义查额与反代客户端导入。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FilledTonalButton(
-                    onClick = { showGuideDialog = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("查看全部 6 类导入教程")
-                }
-            }
-        }
-
-        item(key = "security_about_card", contentType = "settings_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.staticByIndex(index = 4, size = 5))
-                    .padding(density.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("安全与版本信息", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = "账号中枢 v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})（Android 原生 Material 3 Expressive）",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "• 上游凭证与本地网关令牌均经 Android Keystore AES-256-GCM 加密隔离。\n" +
-                        "• 反代网关默认关闭，开启后仅监听 127.0.0.1 回环地址并提供前台保活。\n" +
-                        "• 导出的客户端配置仅引用环境变量 POCKET_RELAY_TOKEN。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-
-    if (showGuideDialog) {
-        AllImportGuidesDialog(onDismiss = { showGuideDialog = false })
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettingsPanel(title: String, content: @Composable () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        content()
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AppUpdateCard(
     updateState: UpdateState,
@@ -407,49 +354,43 @@ private fun AppUpdateCard(
         val compactButtonPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
         when (updateState) {
             UpdateState.Idle, is UpdateState.UpToDate -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = onCheckUpdate,
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "立即检查更新",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenUrl(GITHUB_RELEASES_WEB_URL) },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.OpenInBrowser,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "历史版本",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("立即检查更新", MaterialTheme.typography.labelLarge) + 52.dp,
+                    first = { cell ->
+                        FilledTonalButton(
+                            onClick = onCheckUpdate,
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "立即检查更新",
+                            )
+                        }
+                    },
+                    second = { cell ->
+                        OutlinedButton(
+                            onClick = { onOpenUrl(GITHUB_RELEASES_WEB_URL) },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.OpenInBrowser,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "历史版本",
+                            )
+                        }
+                    },
+                )
             }
 
             UpdateState.Checking -> {
@@ -611,43 +552,37 @@ private fun AppUpdateCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { onInstallApk(updateState.apkPath) },
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.InstallMobile,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "立即安装 ${updateState.release.tagName}",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onCheckUpdate,
-                        contentPadding = compactButtonPadding,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            "重查",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                AdaptivePair(
+                    minimumCellWidth = inlineTextWidth("立即安装 ${updateState.release.tagName}", MaterialTheme.typography.labelLarge) + 52.dp,
+                    first = { cell ->
+                        Button(
+                            onClick = { onInstallApk(updateState.apkPath) },
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.InstallMobile,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "立即安装 ${updateState.release.tagName}",
+                            )
+                        }
+                    },
+                    second = { cell ->
+                        OutlinedButton(
+                            onClick = onCheckUpdate,
+                            contentPadding = compactButtonPadding,
+                            modifier = cell.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                "重查",
+                            )
+                        }
+                    },
+                )
             }
 
             is UpdateState.Error -> {
@@ -855,7 +790,7 @@ private fun AppUpdateCard(
                         }
                     },
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -868,14 +803,10 @@ private fun AppUpdateCard(
                         enabled = tokenInput.isNotBlank(),
                         contentPadding = compactButtonPadding,
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp),
+                            .heightIn(min = 48.dp),
                     ) {
                         Text(
                             "保存并检查更新",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (hasGithubUpdateToken) {
@@ -885,13 +816,10 @@ private fun AppUpdateCard(
                                 tokenInput = ""
                             },
                             contentPadding = compactButtonPadding,
-                            modifier = Modifier.heightIn(min = 44.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(
                                 "清除",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -907,46 +835,102 @@ private fun formatMegabytes(bytes: Long): String {
     return String.format(Locale.US, "%.2f MB", mb)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AllImportGuidesDialog(onDismiss: () -> Unit) {
-    val guides = remember { allImportGuideSections() }
+fun AllImportGuidesDialog(
+    onCopyText: (String, String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tutorials = remember { allImportGuideSections() }
+    val errors = remember { errorGuideSections() }
+    var showingErrors by rememberSaveable { mutableStateOf(false) }
+    var expandedTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    val guides = if (showingErrors) errors else tutorials
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("全量导入方式教程") },
+        title = { Text("教程与排错") },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                guides.forEachIndexed { idx, guide ->
-                    if (idx > 0) HorizontalDivider()
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = guide.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = guide.summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        guide.steps.forEachIndexed { stepIdx, step ->
-                            Text(
-                                text = "${stepIdx + 1}. $step",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FilterChip(
+                        selected = !showingErrors,
+                        onClick = { showingErrors = false },
+                        label = { Text("全套教程") },
+                    )
+                    FilterChip(
+                        selected = showingErrors,
+                        onClick = { showingErrors = true },
+                        label = { Text("错误提示") },
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(guides, key = { it.title }) { guide ->
+                        val expanded = expandedTitle == guide.title
+                        Column(
+                            modifier = Modifier.hubContainer(shape = RoundedCornerShape(12.dp)),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { expandedTitle = guide.title.takeUnless { expanded } }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(guide.title, style = MaterialTheme.typography.titleSmall)
+                                    if (showingErrors) {
+                                        Text(
+                                            guide.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (expanded) "收起" else "展开",
+                                )
+                            }
+                            if (expanded) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                    SelectionContainer {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (!showingErrors) Text(guide.summary, style = MaterialTheme.typography.bodySmall)
+                                            guide.steps.forEachIndexed { index, step ->
+                                                Text("${index + 1}. $step", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            guide.tips?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                        }
+                                    }
+                                    val url = guide.actionUrl
+                                    val label = guide.actionLabel
+                                    if (url != null && label != null) {
+                                        TextButton(onClick = { onOpenUrl(url) }) { Text(label) }
+                                    }
+                                    TextButton(onClick = { onCopyText(guide.title, guide.asText()) }) { Text("复制本节") }
+                                }
+                            }
                         }
                     }
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("我知道了")
-            }
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    val label = if (showingErrors) "错误提示" else "全套教程"
+                    onCopyText(label, guides.joinToString("\n\n") { it.asText() })
+                },
+            ) { Text("复制全部") }
         },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }

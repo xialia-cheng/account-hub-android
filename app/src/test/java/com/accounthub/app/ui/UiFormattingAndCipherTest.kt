@@ -5,6 +5,7 @@ import com.accounthub.app.data.local.hasAnySecret
 import com.accounthub.app.data.local.mergeCredentials
 import com.accounthub.app.domain.adapter.MonetaryBalance
 import com.accounthub.app.domain.model.Credentials
+import com.accounthub.app.domain.model.FontScale
 import com.accounthub.app.domain.model.QuotaSource
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.ui.components.formatBalance
@@ -12,12 +13,30 @@ import com.accounthub.app.ui.components.formatKiB
 import com.accounthub.app.ui.components.formatQuotaMetric
 import com.accounthub.app.ui.components.formatResetTime
 import com.accounthub.app.ui.components.formatTokenCount
+import com.accounthub.app.ui.theme.densityFor
+import com.accounthub.app.ui.theme.typographyFor
+import com.accounthub.app.ui.theme.useStackedRows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiFormattingAndCipherTest {
+    @Test
+    fun compactLayoutKeepsDistinctFontSizesAndStacksForNarrowOrLargeText() {
+        assertEquals(listOf(12f, 16f, 16f), FontScale.entries.map { densityFor(it).pagePadding.value })
+        assertEquals(listOf(12f, 14f, 16f), FontScale.entries.map { densityFor(it).cardPadding.value })
+        assertEquals(listOf(8f, 10f, 12f), FontScale.entries.map { densityFor(it).cardSpacing.value })
+        val sizes = FontScale.entries.map { typographyFor(it).bodyMedium.fontSize.value }
+        assertTrue(sizes.zipWithNext().all { (smaller, larger) -> smaller < larger })
+        listOf(360, 412).forEach { width ->
+            assertFalse(useStackedRows(width, 1f, largeText = false))
+            assertTrue(useStackedRows(width, 1.3f, largeText = false))
+            assertTrue(useStackedRows(width, 1f, largeText = true))
+        }
+        assertTrue(useStackedRows(320, 1f, largeText = false))
+    }
+
     @Test
     fun formatTokenCountHandlesScales() {
         assertEquals("~850 tok", formatTokenCount(850))
@@ -139,7 +158,19 @@ class UiFormattingAndCipherTest {
                 "otpauth://totp/OpenAI:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=OpenAI",
             ),
         )
-        assertTrue(com.accounthub.app.ui.components.allImportGuideSections().size == 6)
+    }
+
+    @Test
+    fun tutorialsCoverSubscriptionChannelsAndThirdPartySetup() {
+        val tutorials = com.accounthub.app.ui.components.allImportGuideSections()
+        for (channel in com.accounthub.app.domain.channel.Channel.entries) {
+            assertTrue(tutorials.contains(com.accounthub.app.ui.components.channelGuide(channel)))
+        }
+        assertTrue(tutorials.any { it.title == "批量导入邮箱" })
+        assertTrue(tutorials.single { it.title == "第三方应用接入" }.steps.any { "http://127.0.0.1:18765/v1" in it })
+        val errors = com.accounthub.app.ui.components.errorGuideSections().flatMap { it.steps }
+        assertTrue(errors.any { "105 / Login expired" in it })
+        assertTrue(errors.any { "Invalid local gateway token" in it })
     }
 
     @Test

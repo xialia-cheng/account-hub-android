@@ -4,9 +4,14 @@ import com.accounthub.app.data.repository.AccountRepository
 import com.accounthub.app.domain.adapter.providerKey
 import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.channel.ChannelAuth
+import com.accounthub.app.domain.channel.ChannelAuthException
 import com.accounthub.app.domain.channel.ChannelStreamDecoder
 import com.accounthub.app.domain.channel.ChannelUpstream
 import com.accounthub.app.domain.channel.SseFrameLike
+import com.accounthub.app.domain.channel.qoderLoginExpired
+import com.accounthub.app.domain.channel.qoderUpstreamError
+import com.accounthub.app.domain.model.Account
+import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.domain.model.RelayRoute
@@ -27,8 +32,12 @@ import io.ktor.server.routing.routing
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
@@ -36,6 +45,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -48,6 +58,7 @@ import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -55,6 +66,8 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlin.coroutines.coroutineContext
 
 class RelayServer(
@@ -79,6 +92,7 @@ class RelayServer(
     private val refreshLocks = ConcurrentHashMap<String, Mutex>()
     private val discoveredModels = ConcurrentHashMap<String, List<String>>()
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+    private var serverScope: CoroutineScope? = null
     private val _runningPort = MutableStateFlow<Int?>(null)
     val runningPortFlow: StateFlow<Int?> = _runningPort
 
@@ -95,6 +109,7 @@ class RelayServer(
 
     fun removeAccountState(accountId: String) {
         discoveredModels.remove(accountId)
+        channelUpstream.forgetQoderSession(accountId)
         refreshLocks.remove(accountId)
         scheduler.forgetAccount(accountId)
     }
@@ -112,7 +127,13 @@ class RelayServer(
             check(port == currentPort) { "Relay already started on a different port" }
             return@withLock currentPort
         }
-        val engine = embeddedServer(CIO, host = "127.0.0.1", port = port) {
+        // CIO reports startup failure to the caller and rethrows it from its own launch coroutine.
+        val engineScope = CoroutineScope(
+            CoroutineExceptionHandler { _, failure ->
+                Logger.getLogger(RelayServer::class.java.name).log(Level.WARNING, "Local gateway engine stopped", failure)
+            },
+        )
+        val engine = engineScope.embeddedServer(CIO, host = "127.0.0.1", port = port) {
             routing {
                 get("/health") { call.respondText("ok") }
                 get("/v1/models") {
@@ -135,28 +156,47 @@ class RelayServer(
             }
         }
         try {
-            withContext(Dispatchers.IO) { engine.start(wait = false) }
-            val activePort = engine.engine.resolvedConnectors().single().port
+            val activePort = withTimeoutOrNull(4_000) {
+                engine.startSuspend(wait = false)
+                engine.engine.resolvedConnectors().firstOrNull()?.port
+            } ?: throw IOException("Local gateway did not bind its port")
             server = engine
+            serverScope = engineScope
             _runningPort.value = activePort
             activePort
         } catch (error: Exception) {
-            withContext(NonCancellable + Dispatchers.IO) { engine.stop(0, 1000) }
+            withContext(NonCancellable + Dispatchers.IO) {
+                engineScope.cancel()
+                try {
+                    withTimeoutOrNull(2_000) { engine.stopSuspend(0, 1000) }
+                } catch (cleanup: Exception) {
+                    if (cleanup !== error) error.addSuppressed(cleanup)
+                }
+            }
+            coroutineContext.ensureActive()
+            if (error is CancellationException) {
+                throw IOException("Local gateway could not start", error)
+            }
             throw error
         }
     }
 
     suspend fun stop() = lifecycle.withLock {
         val engine = server ?: return@withLock
-        withContext(NonCancellable + Dispatchers.IO) { engine.stop(100, 2000) }
-        server = null
-        _runningPort.value = null
+        try {
+            withContext(NonCancellable + Dispatchers.IO) { engine.stopSuspend(100, 2000) }
+        } finally {
+            serverScope?.cancel()
+            serverScope = null
+            server = null
+            _runningPort.value = null
+        }
     }
 
     private suspend fun ApplicationCall.authorize(token: String): Boolean {
         val provided = request.headers["Authorization"]?.takeIf { it.startsWith("Bearer ", true) }?.substring(7)
             ?: request.headers["x-api-key"] ?: request.headers["x-goog-api-key"]
-        if (provided == null || !MessageDigest.isEqual(token.toByteArray(), provided.toByteArray())) {
+        if (provided == null || !MessageDigest.isEqual(token.toByteArray(Charsets.UTF_8), provided.toByteArray(Charsets.UTF_8))) {
             problem(401, "Invalid local gateway token")
             return false
         }
@@ -166,9 +206,9 @@ class RelayServer(
     private suspend fun collectPoolModels(pool: String): List<String> {
         val now = System.currentTimeMillis()
         val accounts = repository.relayAccounts().filter { account ->
-            val isChannel = Channel.of(account.presetId) != null
+            val subscription = Channel.of(account.presetId) != null
             pool in account.poolIds &&
-                (isChannel || account.baseUrl.isNotBlank()) &&
+                (subscription || account.baseUrl.isNotBlank()) &&
                 account.enabledRoutes.isNotEmpty() &&
                 account.expiryDateEpochMs?.let { it <= now } != true
         }
@@ -178,7 +218,7 @@ class RelayServer(
             } else {
                 discoveredModels[account.id].orEmpty()
             }
-        }.distinct().sorted()
+        }.filter(String::isNotBlank).distinct().sorted()
     }
 
     private suspend fun ApplicationCall.respondModels() {
@@ -301,22 +341,32 @@ class RelayServer(
     ): Failure? {
         val candidate = lease.candidate
         val account = candidate.account
-        val current = repository.findWithCredentials(account.id)
-        if (current == null || !current.first.relayEnabled || current.first.baseUrl != account.baseUrl ||
-            current.first.modelAliases != account.modelAliases || route !in current.first.enabledRoutes ||
-            payload.pool !in current.first.poolIds ||
-            candidate.route !in current.first.upstreamRoutes.ifEmpty { current.first.enabledRoutes }
-        ) {
+        val current = try {
+            repository.findWithCredentials(account.id)
+        } catch (_: GeneralSecurityException) {
+            return Failure(503, "Account credentials could not be decrypted", true)
+        } catch (_: IllegalStateException) {
+            return Failure(503, "Account credentials could not be decrypted", true)
+        }
+        fun matchesConfiguration(updated: Account): Boolean =
+            updated.relayEnabled && updated.presetId == account.presetId && updated.baseUrl == account.baseUrl &&
+                updated.modelAliases == account.modelAliases && route in updated.enabledRoutes &&
+                payload.pool in updated.poolIds && candidate.route in updated.upstreamRoutes.ifEmpty { updated.enabledRoutes }
+
+        if (current == null || !matchesConfiguration(current.first)) {
             return Failure(503, "Account configuration changed", true)
         }
-        // 订阅通道 token 快过期就先续期，免得请求到一半失效。
-        val credentials = refreshChannelCredentials(account.id, Channel.of(account.presetId), current.second)
-        val secret = credentials.apiKey?.takeIf(String::isNotBlank)
-            ?: credentials.channelAccessToken?.takeIf(String::isNotBlank)
-            ?: return Failure(503, "An enabled account is missing an API key", true)
-        // 订阅通道（CLIProxyAPI 反代）走自己的端点与伪装头，不经过通用 provider 规则。
         val channel = Channel.of(account.presetId)
-            ?.takeIf { credentials.channelAccessToken?.isNotBlank() == true }
+        val credentials = if (channel != null && channelAuth.canRefresh(channel) &&
+            !current.second.channelRefreshToken.isNullOrBlank() && channelAuth.needsRefresh(current.second)
+        ) {
+            refreshChannelCredentials(account, channel, ::matchesConfiguration)
+                ?: return Failure(503, "Account configuration changed or credentials could not be read", true)
+        } else {
+            current.second
+        }
+        val secret = if (channel == null) credentials.apiKey else credentials.channelAccessToken
+        if (secret.isNullOrBlank()) return Failure(503, "An enabled account is missing upstream credentials", true)
         val body = try {
             translator.request(route, candidate.route, payload.body, candidate.model, payload.streaming)
         } catch (e: UnsupportedTranslation) {
@@ -325,14 +375,16 @@ class RelayServer(
 
         val request = try {
             if (channel != null) {
-                channelUpstream.request(
-                    channel = channel,
-                    accountId = account.id,
-                    credentials = credentials,
-                    route = candidate.route,
-                    body = body,
-                    stream = payload.streaming,
-                )
+                withContext(Dispatchers.IO) {
+                    channelUpstream.request(
+                        channel = channel,
+                        accountId = account.id,
+                        credentials = credentials,
+                        route = candidate.route,
+                        body = body,
+                        stream = payload.streaming,
+                    )
+                }
             } else {
                 Request.Builder()
                     .url(apiEndpoint(account.baseUrl, candidate.route, candidate.model, payload.streaming))
@@ -340,6 +392,10 @@ class RelayServer(
                     .providerKey(candidate.route, secret)
                     .build()
             }
+        } catch (error: ChannelAuthException) {
+            return Failure(if (error.statusCode == 401) 401 else 502, error.message ?: "Qoder authorization failed", true)
+        } catch (_: IOException) {
+            return Failure(502, "Could not connect to Qoder authorization service", true)
         } catch (_: IllegalArgumentException) {
             return Failure(502, "Invalid upstream configuration", true)
         }
@@ -358,8 +414,7 @@ class RelayServer(
                     if (status == 429) {
                         rateWindows = RateLimitHeaders.read(upstream.headers, candidate.model, System.currentTimeMillis())
                     }
-                    val cool = status in setOf(401, 403, 429, 500, 502, 503, 504, 529) ||
-                        (status == 400 && account.http400TriggersCooldown)
+                    val cool = shouldCoolDown(account, status)
                     val cooldownDuration = if (status == 401) {
                         maxOf(cooldown(upstream), AUTH_COOLDOWN_MS)
                     } else {
@@ -367,6 +422,10 @@ class RelayServer(
                     }
                     if (cool) lease.coolDown(cooldownDuration)
                     val retry = cool && !stateful
+                    if (channel == Channel.QODER) {
+                        val code = status.takeIf { it in 400..599 } ?: 502
+                        return Failure(code, qoderUpstreamError(code), retry)
+                    }
                     if (retry) {
                         val msg = if (status == 401) "Upstream authentication failed" else "Upstream rejected the request"
                         return Failure(status, msg, true)
@@ -383,6 +442,19 @@ class RelayServer(
                 val source = upstream.body?.source() ?: run {
                     status = 502
                     return Failure(502, "Upstream returned an empty body", true)
+                }
+                if (channel == Channel.QODER &&
+                    upstream.header("Content-Type")?.contains("application/json", ignoreCase = true) == true
+                ) {
+                    val expired = runInterruptible(Dispatchers.IO) {
+                        val peek = source.peek()
+                        if (peek.request(MAX_ERROR_BYTES + 1)) {
+                            false
+                        } else {
+                            qoderLoginExpired(runCatching { parseObject(peek.readUtf8()) }.getOrNull())
+                        }
+                    }
+                    if (expired) throw RetryableStreamError(401)
                 }
                 if (payload.streaming) {
                     val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
@@ -401,20 +473,21 @@ class RelayServer(
                             streamTranslation(candidate.route, route, includeChatUsage)
                         }
                         val decoder = channel?.let { ChannelStreamDecoder(it) }
-                        val first = readFirst(parser, stream, decoder)
+                        val first = readFirst(parser, stream, decoder, channel)
                         usage = usage.merge(first.usage)
                         committed = true
                         lease.bind(payload.affinity)
                         call.respondBytesWriter(ContentType.Text.EventStream, HttpStatusCode.fromValue(status)) {
                             for (frame in first.frames) writeFully(frame.encode().encodeToByteArray())
                             flush()
-                            while (stream?.completed != true) {
+                            upstreamStream@ while (stream?.completed != true) {
                                 val raw = runInterruptible(Dispatchers.IO) { parser.read() } ?: break
                                 for (frame in channelFrames(decoder, raw)) {
                                     usage = usage.merge(usageFrom(frame))
                                     val outgoing = stream?.consume(frame) ?: listOf(frame)
                                     for (event in outgoing) writeFully(event.encode().encodeToByteArray())
                                     if (outgoing.isNotEmpty()) flush()
+                                    if (channel == Channel.QODER && frame.data == "[DONE]") break@upstreamStream
                                 }
                             }
                             if (stream != null && !stream.completed) {
@@ -427,15 +500,14 @@ class RelayServer(
                         cancelHandle.dispose()
                     }
                 } else {
+                    val isSseResponse = channel == Channel.QODER ||
+                        upstream.header("Content-Type")?.contains("text/event-stream", ignoreCase = true) == true
                     val upstreamBody = runInterruptible(Dispatchers.IO) {
-                        if (source.request(MAX_RESPONSE_BYTES + 1)) throw IOException("Upstream response too large")
                         try {
-                            if (channel == Channel.QODER) {
-                                val reader = SseReader(source)
-                                val frames = generateSequence { reader.read() }
-                                    .map { SseFrameLike(it.event, it.data) }
-                                ChannelStreamDecoder(Channel.QODER).aggregateChatCompletion(candidate.model, frames)
+                            if (channel != null && isSseResponse) {
+                                aggregateChannelSse(SseReader(source), channel, candidate.model)
                             } else {
+                                if (source.request(MAX_RESPONSE_BYTES + 1)) throw IOException("Upstream response too large")
                                 parseObject(source.readUtf8())
                             }
                         } catch (err: UnsupportedTranslation) {
@@ -456,6 +528,11 @@ class RelayServer(
             return null
         } catch (error: RetryableStreamError) {
             status = error.statusCode
+            if (channel == Channel.QODER) {
+                val retry = shouldCoolDown(account, status)
+                if (retry) lease.coolDown(if (status == 401) AUTH_COOLDOWN_MS else DEFAULT_COOLDOWN_MS)
+                return Failure(status, qoderUpstreamError(status), retry && !stateful)
+            }
             lease.coolDown(DEFAULT_COOLDOWN_MS)
             return Failure(status, "Upstream rejected the stream before its first event", !stateful)
         } catch (error: SocketTimeoutException) {
@@ -500,18 +577,15 @@ class RelayServer(
      * 真失效会由上游 401 反映出来。
      */
     private suspend fun refreshChannelCredentials(
-        accountId: String,
-        channel: Channel?,
-        credentials: com.accounthub.app.domain.model.Credentials,
-    ): com.accounthub.app.domain.model.Credentials {
-        if (channel == null || !channelAuth.canRefresh(channel) || !channelAuth.needsRefresh(credentials)) {
-            return credentials
-        }
-        // 同一账号同时只允许一个刷新，避免并发请求把 refresh_token 用废。
+        account: Account,
+        channel: Channel,
+        matchesConfiguration: (Account) -> Boolean,
+    ): Credentials? {
+        val accountId = account.id
         val lock = refreshLocks.getOrPut(accountId) { Mutex() }
         return lock.withLock {
-            val latest = repository.findWithCredentials(accountId)?.second ?: return@withLock credentials
-            if (!channelAuth.needsRefresh(latest)) return@withLock latest
+            val latest = readChannelCredentials(accountId, matchesConfiguration) ?: return@withLock null
+            if (!channelAuth.needsRefresh(latest) || latest.channelRefreshToken.isNullOrBlank()) return@withLock latest
             try {
                 val tokens = withContext(Dispatchers.IO) { channelAuth.refresh(channel, latest) }
                 val renewed = latest.copy(
@@ -519,34 +593,125 @@ class RelayServer(
                     channelRefreshToken = tokens.refreshToken ?: latest.channelRefreshToken,
                     channelExpiresAt = tokens.expiresAtEpochMs,
                 )
-                repository.save(repository.find(accountId) ?: return@withLock latest, renewed)
-                renewed
+                val current = readChannelCredentials(accountId, matchesConfiguration) ?: return@withLock null
+                coroutineContext.ensureActive()
+                if (current == latest) {
+                    repository.replaceChannelCredentials(accountId, account.presetId, latest, renewed)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 System.err.println("Pocket Relay could not refresh the channel token: ${error.javaClass.simpleName}")
-                latest
             }
+            readChannelCredentials(accountId, matchesConfiguration)
         }
     }
+
+    private suspend fun readChannelCredentials(
+        accountId: String,
+        matchesConfiguration: (Account) -> Boolean,
+    ): Credentials? =
+        com.accounthub.app.util.runSuspendCatching { repository.findWithCredentials(accountId) }.getOrNull()
+            ?.takeIf { matchesConfiguration(it.first) }?.second
 
     /** 订阅通道的帧形状与 OpenAI 不同，先解码成标准 chunk 再走通用流程。 */
     private fun channelFrames(decoder: ChannelStreamDecoder?, frame: SseFrame): List<SseFrame> {
         if (decoder == null) return listOf(frame)
         return decoder.decode(SseFrameLike(frame.event, frame.data)).map { data ->
-            SseFrame(if (data == "[DONE]") null else frame.event, data)
+            SseFrame(event = null, data = data)
         }
+    }
+
+    private fun aggregateChannelSse(
+        reader: SseReader,
+        channel: Channel,
+        model: String,
+    ): JsonObject {
+        val decoder = ChannelStreamDecoder(channel)
+        val text = StringBuilder()
+        val reasoning = StringBuilder()
+        val tools = sortedMapOf<Int, ToolFragments>()
+        var id: String? = null
+        var resolvedModel = model
+        var finishReason = "stop"
+        var usage = Usage()
+        var totalChars = 0
+        var sawChoice = false
+
+        upstreamStream@ while (true) {
+            val raw = reader.read() ?: break
+            for (frame in channelFrames(decoder, raw)) {
+                if (channel == Channel.QODER && frame.data == "[DONE]") break@upstreamStream
+                if (frame.isPing || frame.data == "[DONE]") continue
+                val chunk = parseObject(frame.data)
+                streamErrorStatus(frame, channel)?.let { throw RetryableStreamError(it) }
+                if (chunk.streamError() != null) {
+                    val msg = chunk.streamError()?.text("message") ?: "Upstream channel returned an error"
+                    unsupported(msg)
+                }
+                id = chunk.text("id") ?: id
+                resolvedModel = chunk.text("model")?.takeIf(String::isNotBlank) ?: resolvedModel
+                usage = usage.merge(Usage.from(chunk))
+                val choice = chunk.objects("choices").firstOrNull() ?: continue
+                sawChoice = true
+                finishReason = choice.text("finish_reason") ?: finishReason
+                val delta = choice.obj("delta") ?: choice.obj("message")
+                delta?.text("content")?.let { part ->
+                    totalChars += part.length
+                    if (totalChars > MAX_RESPONSE_BYTES) throw IOException("Upstream response too large")
+                    text.append(part)
+                }
+                delta?.text("reasoning_content")?.let { part ->
+                    totalChars += part.length
+                    if (totalChars > MAX_RESPONSE_BYTES) throw IOException("Upstream response too large")
+                    reasoning.append(part)
+                }
+                delta?.objects("tool_calls")?.forEach { call ->
+                    val index = call.integer("index") ?: 0
+                    tools.getOrPut(index) { ToolFragments() }.append(call.text("id"), call.obj("function"))
+                }
+            }
+        }
+
+        if (channel == Channel.QODER && !sawChoice) throw RetryableStreamError(502)
+        val message = buildJsonObject {
+            put("role", "assistant")
+            put("content", text.toString())
+            if (reasoning.isNotEmpty()) put("reasoning_content", reasoning.toString())
+            if (tools.isNotEmpty()) {
+                put("tool_calls", JsonArray(tools.values.map { it.finish() }))
+            }
+        }
+        val envelope = buildJsonObject {
+            put("id", id ?: "chatcmpl-${UUID.randomUUID()}")
+            put("model", resolvedModel)
+            if (usage.input > 0 || usage.output > 0) {
+                put(
+                    "usage",
+                    buildJsonObject {
+                        put("prompt_tokens", usage.input)
+                        put("completion_tokens", usage.output)
+                    },
+                )
+            }
+        }
+        val resolvedStop = if (tools.isNotEmpty() && finishReason == "stop") "tool_calls" else finishReason
+        return completion(envelope, message, resolvedStop)
     }
 
     private suspend fun readFirst(
         reader: SseReader,
         stream: StreamTranslation?,
-        decoder: ChannelStreamDecoder? = null,
+        decoder: ChannelStreamDecoder?,
+        channel: Channel?,
     ): FirstFrames {
         var usage = Usage()
         repeat(256) {
             val raw = runInterruptible(Dispatchers.IO) { reader.read() } ?: throw IOException("No SSE event")
             for (event in channelFrames(decoder, raw)) {
                 if (event.isPing) continue
-                streamErrorStatus(event)?.let { throw RetryableStreamError(it) }
+                streamErrorStatus(event, channel)?.let { throw RetryableStreamError(it) }
+                if (channel == Channel.QODER && event.data == "[DONE]") throw RetryableStreamError(502)
                 usage = usage.merge(usageFrom(event))
                 val converted = stream?.consume(event) ?: listOf(event)
                 if (converted.isNotEmpty()) return FirstFrames(converted, usage)
@@ -555,9 +720,11 @@ class RelayServer(
         throw IOException("Too many upstream events before first payload")
     }
 
-    private fun streamErrorStatus(frame: SseFrame): Int? {
+    private fun streamErrorStatus(frame: SseFrame, channel: Channel?): Int? {
         val error = runCatching { parseObject(frame.data).streamError() }.getOrNull() ?: return null
-        error.integer("code")?.takeIf { it in setOf(403, 429, 503, 529) }?.let { return it }
+        val code = error.integer("code")
+        if (channel == Channel.QODER && code != null && code in 400..599) return code
+        if (code in setOf(403, 429, 503, 529)) return code
         return listOf(error.text("code"), error.text("type")).firstNotNullOfOrNull {
             when (it) {
                 "rate_limit_error", "rate_limit_exceeded" -> 429
@@ -565,7 +732,7 @@ class RelayServer(
                 "overloaded_error" -> 503
                 else -> null
             }
-        }
+        } ?: 502.takeIf { channel == Channel.QODER }
     }
 
     private fun usageFrom(frame: SseFrame): Usage =
@@ -615,6 +782,10 @@ class RelayServer(
         }
         return model to streaming
     }
+
+    private fun shouldCoolDown(account: Account, status: Int): Boolean =
+        status in setOf(401, 403, 429, 500, 502, 503, 504, 529) ||
+            (status == 400 && account.http400TriggersCooldown)
 
     private fun cooldown(response: Response): Long {
         val header = response.header("Retry-After")?.trim() ?: return DEFAULT_COOLDOWN_MS

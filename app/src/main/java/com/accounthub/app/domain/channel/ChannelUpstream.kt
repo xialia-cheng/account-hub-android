@@ -3,12 +3,14 @@ package com.accounthub.app.domain.channel
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.RelayRoute
+import com.accounthub.app.gateway.SseReader
 import com.accounthub.app.util.awaitResponse
 import com.accounthub.app.util.isValidHeaderSecret
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -20,8 +22,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * 把「网关入站的 OpenAI 请求」改写成各订阅通道官方客户端真正发出的那个请求。
@@ -35,11 +39,23 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class ChannelUpstream(
     private val auth: ChannelAuth,
-    /** Qoder 的 COSY 会话按账号缓存，access token 变了就重建。 */
-    private val cosySessions: MutableMap<String, Pair<String, QoderCosy.Session>> = ConcurrentHashMap(),
 ) {
 
     private val jsonMedia = "application/json".toMediaType()
+
+    private data class QoderSession(
+        val token: String,
+        val region: String?,
+        val identity: QoderIdentity,
+        val signing: QoderCosy.Session,
+    )
+
+    private val cosySessions = ConcurrentHashMap<String, QoderSession>()
+
+    internal fun validateQoderCredential(accountId: String, credentials: Credentials) {
+        val token = credentials.channelAccessToken ?: throw ChannelAuthException("请先登录 Qoder")
+        qoderSession(accountId, credentials.channelRegion, token)
+    }
 
     /** 组装一次上游请求。 */
     fun request(
@@ -52,10 +68,15 @@ class ChannelUpstream(
     ): Request {
         val token = credentials.channelAccessToken?.trim()?.takeIf(String::isNotBlank)
             ?: error("Channel account is missing its access token")
-        require(isValidHeaderSecret(token)) { "订阅通道 Token 包含非法字符或换行，请重新粘贴" }
+        require(isValidHeaderSecret(token)) { "通道凭证包含非法字符或换行，请重新登录或重新粘贴" }
         val region = credentials.channelRegion
         val spec = channel.upstream
-        val rewritten = body(channel, accountId, credentials, body, stream)
+        val qoder = if (channel == Channel.QODER) qoderSession(accountId, region, token) else null
+        val rewritten = if (qoder != null) {
+            qoderBody(accountId, credentials, body, qoder.identity.userType)
+        } else {
+            body(channel, body, stream)
+        }
         // Codex 上游只有 Responses 协议，路径不是 chatPath。
         val path = if (channel.usesResponsesApi) spec.responsePath else spec.chat(region)
         val url = when (channel) {
@@ -63,7 +84,7 @@ class ChannelUpstream(
             else -> (spec.base(region).trimEnd('/') + path).toHttpUrl()
         }
         val payload = when (channel) {
-            Channel.QODER -> QoderCosy.encode(rewritten.toString().toByteArray())
+            Channel.QODER -> QoderCosy.encode(rewritten.toString().toByteArray(Charsets.UTF_8))
             else -> rewritten.toString()
         }
         val builder = Request.Builder()
@@ -71,15 +92,8 @@ class ChannelUpstream(
             .post(payload.toRequestBody(jsonMedia))
             .header("Content-Type", "application/json")
 
-        if (channel == Channel.QODER) {
-            qoderSession(accountId, credentials, token).headers(
-                body = payload,
-                path = url.encodedPath,
-                modelKey = body.text("model").orEmpty(),
-                machineId = uuid(accountId, "machine"),
-                machineToken = "mt_${DeviceIdentity.derive(accountId, "QODER-mtoken")}",
-                machineType = machineType(accountId),
-            ).forEach { (name, value) -> builder.header(name, value) }
+        if (qoder != null) {
+            builder.qoderHeaders(qoder.signing, accountId, url, payload, body.text("model").orEmpty())
         } else {
             builder.header("User-Agent", channel.fingerprint.userAgentFor(region))
             // Trae 的认证方案不是 Bearer，且同一 token 还要再放一份到 x-ide-token。
@@ -96,8 +110,6 @@ class ChannelUpstream(
 
     private fun body(
         channel: Channel,
-        accountId: String,
-        credentials: Credentials,
         body: JsonObject,
         stream: Boolean,
     ): JsonObject = when (channel) {
@@ -114,8 +126,6 @@ class ChannelUpstream(
 
         Channel.WORKBUDDY -> workBuddyBody(body, stream)
 
-        Channel.QODER -> qoderBody(accountId, credentials, body)
-
         else -> body
     }
 
@@ -127,11 +137,11 @@ class ChannelUpstream(
     private fun traeBody(body: JsonObject, stream: Boolean): JsonObject {
         val messages = body.array("messages").map { element ->
             val message = element as? JsonObject ?: return@map element
-            val role = when (val raw = message.text("role")) {
+            val role = when (message.text("role")) {
                 "human", "user" -> "user"
                 "ai", "model", "assistant" -> "assistant"
-                "system" -> "system"
-                else -> if (raw == null) "user" else "user"
+                "system", "developer" -> "system"
+                else -> "user"
             }
             buildJsonObject {
                 put("role", role)
@@ -224,7 +234,7 @@ class ChannelUpstream(
      * 骨架字段（request_id / chat_record_id / model_config / business 等）一个都不能少，
      * 缺了上游在业务层拒；这里只填必要项，其余交给上游默认。
      */
-    private fun qoderBody(accountId: String, credentials: Credentials, body: JsonObject): JsonObject {
+    private fun qoderBody(accountId: String, credentials: Credentials, body: JsonObject, userType: String): JsonObject {
         val modelKey = body.text("model").orEmpty()
         val messages = body.array("messages").map { it as? JsonObject ?: buildJsonObject { } }
         val prompt = messages.lastOrNull { it.text("role") == "user" }
@@ -291,7 +301,7 @@ class ChannelUpstream(
                     body.integer("max_tokens")?.let { put("max_tokens", it) }
                 },
             )
-            put("aliyun_user_type", QoderCosy.DEFAULT_USER_TYPE)
+            put("aliyun_user_type", userType)
             put("session_type", "qodercli")
             put("agent_id", "agent_common")
             put("task_id", "common")
@@ -339,17 +349,42 @@ class ChannelUpstream(
         return (base + path + "?" + query).toHttpUrl()
     }
 
-    private fun qoderSession(accountId: String, credentials: Credentials, token: String): QoderCosy.Session {
-        val cached = cosySessions[accountId]
-        if (cached != null && cached.first == token) return cached.second
-        val session = QoderCosy.Session(
-            uid = uuid(accountId, "uid"),
-            nickname = "",
-            accessToken = token,
-            userType = QoderCosy.DEFAULT_USER_TYPE,
+    private fun qoderSession(accountId: String, region: String?, token: String): QoderSession =
+        checkNotNull(
+            cosySessions.compute(accountId) { _, cached ->
+                if (cached != null && cached.token == token && cached.region == region) {
+                    cached
+                } else {
+                    val identity = auth.qoderIdentity(token, region)
+                    QoderSession(
+                        token = token,
+                        region = region,
+                        identity = identity,
+                        signing = QoderCosy.Session(identity.uid, identity.name, token, identity.userType),
+                    )
+                }
+            },
         )
-        cosySessions[accountId] = token to session
-        return session
+
+    internal fun forgetQoderSession(accountId: String) {
+        cosySessions.remove(accountId)
+    }
+
+    private fun Request.Builder.qoderHeaders(
+        session: QoderCosy.Session,
+        accountId: String,
+        url: HttpUrl,
+        payload: String,
+        model: String = "",
+    ): Request.Builder = apply {
+        session.headers(
+            body = payload,
+            path = url.encodedPath,
+            modelKey = model,
+            machineId = uuid(accountId, "machine"),
+            machineToken = "mt_${DeviceIdentity.derive(accountId, "QODER-mtoken")}",
+            machineType = machineType(accountId),
+        ).forEach { (name, value) -> header(name, value) }
     }
 
     private fun accountsSession(accountId: String, credentials: Credentials): String =
@@ -371,55 +406,175 @@ class ChannelUpstream(
     private fun machineType(accountId: String): String =
         machineTypes[(DeviceIdentity.derive(accountId, "QODER-mtype").first().code) % machineTypes.size]
 
-    /**
-     * 轻量连通性检查：发一次最小请求，只判断 token 能不能过上游。
-     *
-     * 成功返回 null，失败返回可直接展示的原因。用 max_tokens=1 压住消耗。
-     */
+    /** 用一次短推理验证已选模型和通道凭证。 */
     suspend fun probe(channel: Channel, accountId: String, credentials: Credentials, model: String): String? =
         withContext(Dispatchers.IO) {
+            val route = channel.nativeRoutes.single()
+            val responses = route == RelayRoute.RESPONSES
             val body = buildJsonObject {
                 put("model", model)
-                put(
-                    "messages",
-                    JsonArray(
-                        listOf(
-                            buildJsonObject {
-                                put("role", "user")
-                                put("content", "hi")
-                            },
-                        ),
-                    ),
-                )
-                put("max_tokens", 1)
-                put("stream", false)
+                if (responses) {
+                    put("input", "hi")
+                } else {
+                    put(
+                        "messages",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("role", "user")
+                                    put("content", "hi")
+                                },
+                            )
+                        },
+                    )
+                    put("max_tokens", 1)
+                }
+                put("stream", responses)
             }
             val request = try {
-                request(channel, accountId, credentials, RelayRoute.CHAT, body, stream = false)
-            } catch (error: Exception) {
+                request(channel, accountId, credentials, route, body, stream = responses)
+            } catch (error: ChannelAuthException) {
+                return@withContext error.message ?: "无法读取 Qoder 账号身份"
+            } catch (_: java.io.IOException) {
+                return@withContext "无法连接 Qoder 授权服务，请稍后重试"
+            } catch (error: IllegalArgumentException) {
+                return@withContext error.message ?: "请求构造失败"
+            } catch (error: IllegalStateException) {
                 return@withContext error.message ?: "请求构造失败"
             }
             try {
-                http.newCall(request).awaitResponse().use { response ->
-                    if (response.isSuccessful) return@withContext null
-                    val raw = response.body?.string().orEmpty()
-                    val parsed = runCatching { appJson.parseToJsonElement(raw).jsonObject }.getOrNull()
-                    val detail = parsed?.let { json -> (json["error"] as? JsonObject)?.text("message") ?: json.text("message") }
-                    detail?.take(200) ?: "上游拒绝（HTTP ${response.code}）"
-                }
+                http.newCall(request).awaitResponse().use { response -> probeResult(channel, response) }
             } catch (error: java.io.IOException) {
-                "网络不可达：${error.message ?: "未知错误"}"
+                "连通性检查未完成：${error.message ?: "网络或响应异常"}"
             }
         }
 
+    private fun probeResult(channel: Channel, response: Response): String? {
+        val source = response.body?.source() ?: return "上游没有返回验证结果（HTTP ${response.code}）"
+        val contentType = response.header("Content-Type").orEmpty()
+        val eventStream = contentType.contains("text/event-stream", ignoreCase = true) ||
+            (channel == Channel.QODER && (!source.request(1) || source.peek().readByte() != '{'.code.toByte()))
+        if (response.isSuccessful && eventStream) {
+            val reader = SseReader(source)
+            val decoder = ChannelStreamDecoder(channel)
+            repeat(32) {
+                val frame = reader.read() ?: return "上游流结束，未返回有效模型响应"
+                for (data in decoder.decode(SseFrameLike(frame.event, frame.data))) {
+                    val body = probeJson(data)
+                    probeError(body)?.let { return it }
+                    if (body?.text("type") in setOf("error", "response.failed") || frame.event == "error") {
+                        return "上游返回推理错误"
+                    }
+                    if (body?.text("type") in setOf("response.output_text.delta", "response.completed") ||
+                        (body?.get("choices") as? JsonArray)?.isNotEmpty() == true
+                    ) {
+                        return null
+                    }
+                }
+            }
+            return "上游未返回有效模型响应"
+        }
+        val body = if (source.request(64 * 1024L + 1)) null else probeJson(source.readUtf8())
+        if (channel == Channel.QODER && qoderLoginExpired(body)) return QODER_LOGIN_EXPIRED
+        probeError(body)?.let { return it }
+        if (!response.isSuccessful) return body?.text("message")?.take(200) ?: "上游拒绝（HTTP ${response.code}）"
+        return if ((body?.get("choices") as? JsonArray)?.isNotEmpty() == true ||
+            body?.text("status") == "completed"
+        ) {
+            null
+        } else {
+            "上游未返回有效模型响应"
+        }
+    }
+
+    private fun probeJson(raw: String): JsonObject? =
+        runCatching { appJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+
+    private fun probeError(body: JsonObject?): String? =
+        (body?.get("error") as? JsonObject)?.text("message")?.take(200)
+
     private val http: okhttp3.OkHttpClient = auth.client
 
-    /** Trae 的模型列表端点，供模型发现使用。 */
+    private val modelHttp = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun discoverModels(channel: Channel, accountId: String, credentials: Credentials): List<String> {
+        check(channel.upstream.modelsPath != null) { "此通道未提供模型列表，请手动设置模型" }
+        return withContext(Dispatchers.IO) {
+            val request = modelsRequest(channel, accountId, credentials) ?: error("请先登录此通道")
+            modelHttp.newCall(request).awaitResponse().use { response ->
+                if (channel != Channel.QODER) {
+                    check(response.isSuccessful) { "无法获取模型列表（HTTP ${response.code}）" }
+                }
+                val source = response.body?.source() ?: error("上游未返回模型列表")
+                check(!source.request(1024 * 1024L + 1)) { "模型列表超过大小限制" }
+                val json = runCatching { appJson.parseToJsonElement(source.readUtf8()) }.getOrNull()
+                if (channel == Channel.QODER && qoderLoginExpired(json as? JsonObject)) error(QODER_LOGIN_EXPIRED)
+                check(response.isSuccessful) { "无法获取模型列表（HTTP ${response.code}）" }
+                parseModels(json ?: error("无法读取模型列表"), channel)
+            }
+        }
+    }
+
+    private fun parseModels(json: JsonElement, channel: Channel): List<String> {
+        val response = json as? JsonObject
+        check(response?.get("success") != JsonPrimitive(false) && response?.get("error") in listOf(null, JsonNull)) {
+            "上游拒绝了模型列表请求"
+        }
+        val data = response?.get("data")
+        val groups = if (channel == Channel.QODER) listOf("assistant", "developer", "chat") else emptyList()
+        val entries = json as? JsonArray ?: data as? JsonArray
+            ?: (data as? JsonObject)?.modelArray(groups) ?: response?.modelArray(groups)
+            ?: error("上游返回的模型列表格式不受支持")
+        val keys = listOf("modelKey", "model_key", "key", "modelId", "model_id", "id")
+        val models = entries.mapNotNull { entry ->
+            if (channel == Channel.QODER && (entry as? JsonObject)?.get("enable") == JsonPrimitive(false)) {
+                return@mapNotNull null
+            }
+            val id = when (entry) {
+                is JsonPrimitive -> entry.takeIf { it.isString }?.content
+                is JsonObject -> keys.firstNotNullOfOrNull { key ->
+                    (entry[key] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+                }
+
+                else -> null
+            }
+            id?.trim()?.takeIf { it.isNotEmpty() && it.length <= 256 && it.none(Char::isISOControl) }
+        }.distinct()
+        check(
+            entries.isEmpty() || models.isNotEmpty() ||
+                (channel == Channel.QODER && entries.all { (it as? JsonObject)?.get("enable") == JsonPrimitive(false) }),
+        ) { "上游列表中没有可识别的模型 ID" }
+        return models
+    }
+
+    private fun JsonObject.modelArray(groups: List<String>): JsonArray? {
+        val availableGroups = groups.mapNotNull { get(it) as? JsonArray }
+        return listOf("models", "modelList", "model_list", "list").firstNotNullOfOrNull { get(it) as? JsonArray }
+            ?: availableGroups.firstOrNull { it.isNotEmpty() }
+            ?: availableGroups.firstOrNull()
+    }
+
+    /** 订阅通道的模型列表请求。 */
     fun modelsRequest(channel: Channel, accountId: String, credentials: Credentials): Request? {
         val path = channel.upstream.modelsPath ?: return null
         val token = credentials.channelAccessToken?.trim()?.takeIf(String::isNotBlank) ?: return null
-        require(isValidHeaderSecret(token)) { "登录凭证格式异常，请重新登录通道" }
+        require(isValidHeaderSecret(token)) { "通道凭证包含非法字符或换行，请重新登录或重新粘贴" }
         val region = credentials.channelRegion
+        if (channel == Channel.QODER) {
+            val url = (channel.upstream.base(region).trimEnd('/') + path).toHttpUrl().newBuilder()
+                .addQueryParameter("Encode", "1")
+                .build()
+            return Request.Builder()
+                .url(url)
+                .qoderHeaders(qoderSession(accountId, region, token).signing, accountId, url, payload = "")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+        }
         return Request.Builder()
             .url((channel.upstream.base(region).trimEnd('/') + path).toHttpUrl())
             .header("User-Agent", channel.fingerprint.userAgentFor(region))
@@ -491,19 +646,39 @@ class ChannelStreamDecoder(private val channel: Channel) {
 
     /** Qoder 的帧是 {headers, body, statusCodeValue} 信封，body 里才是真正的 chunk。 */
     private fun qoderFrames(frame: SseFrameLike): List<String> {
-        val outer = runCatching { appJson.parseToJsonElement(frame.data).jsonObject }.getOrNull()
+        if (frame.event == "ping") return emptyList()
+        if (frame.data.trim() == "[DONE]") return listOf("[DONE]")
+        val outer = runCatching { appJson.parseToJsonElement(frame.data) as? JsonObject }.getOrNull()
             ?: return emptyList()
-        val status = outer.text("statusCodeValue")
-        if (status != null && status != "200") {
-            val detail = outer.text("body") ?: frame.data
+        val inner = outer["body"]
+        val innerObject = when (inner) {
+            is JsonObject -> inner
+            is JsonPrimitive -> inner.takeIf { it.isString && it.content.contains("Login expired", ignoreCase = true) }?.let {
+                runCatching { appJson.parseToJsonElement(it.content) as? JsonObject }.getOrNull()
+            }
+            else -> null
+        }
+        val expired = qoderLoginExpired(outer) || qoderLoginExpired(innerObject)
+        val status = if (expired) 401 else outer.integer("statusCodeValue")
+        if (status != null && status !in 200..299) {
+            val code = status.takeIf { it in 400..599 } ?: 502
             return listOf(
                 buildJsonObject {
-                    put("error", buildJsonObject { put("message", detail.take(400)) })
+                    put(
+                        "error",
+                        buildJsonObject {
+                            put("code", code)
+                            put("message", if (expired) QODER_LOGIN_EXPIRED else qoderUpstreamError(code))
+                        },
+                    )
                 }.toString(),
             )
         }
-        val inner = outer.text("body") ?: return emptyList()
-        return listOf(inner)
+        return when (inner) {
+            is JsonObject -> listOf(inner.toString())
+            is JsonPrimitive -> inner.takeIf { it.isString && it.content.isNotBlank() }?.let { listOf(it.content) }.orEmpty()
+            else -> if (outer["choices"] is JsonArray || outer["error"] is JsonObject) listOf(frame.data) else emptyList()
+        }
     }
 
     /** 将只能走 SSE 的通道（如 Qoder）聚合成标准 OpenAI 非流式 chat.completion JSON。 */
@@ -567,6 +742,19 @@ class ChannelStreamDecoder(private val channel: Channel) {
             usage?.let { put("usage", it) }
         }
     }
+}
+
+internal const val QODER_LOGIN_EXPIRED = "Qoder 登录已过期（105 / Login expired），请重新登录"
+
+internal fun qoderLoginExpired(body: JsonObject?): Boolean =
+    body?.text("code") == "105" && body.text("message").equals("Login expired", ignoreCase = true)
+
+internal fun qoderUpstreamError(status: Int): String = when (status) {
+    400, 422 -> "Qoder 拒绝了请求，请核对所选模型"
+    401 -> "Qoder 授权无效或已过期，请重新登录"
+    403 -> "Qoder 拒绝访问，请检查账号区域及模型权限"
+    429 -> "Qoder 请求过多或额度受限，请稍后重试"
+    else -> "Qoder 上游调用失败（HTTP $status）"
 }
 
 /** 解码器只需要这两个字段，用轻量结构承接，避免依赖 gateway 包内部类型。 */

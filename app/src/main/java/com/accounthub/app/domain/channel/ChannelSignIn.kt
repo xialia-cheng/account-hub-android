@@ -39,7 +39,16 @@ sealed interface ChannelSignIn {
     /** 手填 token。 */
     data class AwaitingToken(val label: String) : ChannelSignIn
 
-    data class Done(val expiresAtEpochMs: Long?) : ChannelSignIn
+    data object Starting : ChannelSignIn
+
+    data class Done(val expiresAtEpochMs: Long?, val verification: Verification) : ChannelSignIn
+
+    sealed interface Verification {
+        data object NeedsModel : Verification
+        data object Checking : Verification
+        data object Passed : Verification
+        data class Failed(val reason: String) : Verification
+    }
 
     data class Failed(val reason: String) : ChannelSignIn
 }
@@ -51,7 +60,7 @@ sealed interface ChannelSignIn {
  */
 class ChannelSignInFlow(private val auth: ChannelAuth) {
 
-    suspend fun begin(channel: Channel): ChannelSignIn = when (val spec = channel.oauth) {
+    suspend fun begin(channel: Channel, region: String? = null): ChannelSignIn = when (val spec = channel.oauth) {
         is OAuthSpec.PkceLoopback -> {
             val verifier = DeviceIdentity.codeVerifier()
             val state = DeviceIdentity.state()
@@ -69,7 +78,7 @@ class ChannelSignInFlow(private val auth: ChannelAuth) {
             val verifier = DeviceIdentity.codeVerifier()
             val nonce = DeviceIdentity.state()
             ChannelSignIn.AwaitingPoll(
-                authorizationUrl = auth.authorizationUrl(channel, nonce, verifier),
+                authorizationUrl = auth.authorizationUrl(channel, nonce, verifier, region),
                 nonce = nonce,
                 verifier = verifier,
                 channel = channel,
@@ -80,8 +89,7 @@ class ChannelSignInFlow(private val auth: ChannelAuth) {
 
     /** PKCE 收尾：校验 state、换 token。 */
     suspend fun finishPkce(channel: Channel, pending: ChannelSignIn.AwaitingCode, raw: String): ChannelTokens {
-        auth.verifyState(raw, pending.state)
-        val code = auth.extractCode(raw)
+        val code = auth.extractCallbackCode(channel, raw, pending.state)
         return auth.exchangeCode(channel, code, pending.verifier)
     }
 
@@ -91,7 +99,11 @@ class ChannelSignInFlow(private val auth: ChannelAuth) {
      */
     suspend fun normalize(channel: Channel, tokens: ChannelTokens): ChannelTokens =
         if (channel == Channel.COPILOT && tokens.accessToken.isNotBlank()) {
-            auth.exchangeCopilotSession(tokens.accessToken)
+            try {
+                auth.exchangeCopilotSession(tokens.accessToken)
+            } catch (error: ChannelAuthException) {
+                throw ChannelAuthException("GitHub 已授权，Copilot 会话换取失败（HTTP ${error.statusCode}）", error.statusCode)
+            }
         } else {
             tokens
         }
@@ -101,12 +113,6 @@ class ChannelSignInFlow(private val auth: ChannelAuth) {
         channelAccessToken = tokens.accessToken,
         channelRefreshToken = tokens.refreshToken,
         channelExpiresAt = tokens.expiresAtEpochMs,
-        channelRegion = region,
-    )
-
-    /** 手填 token 没有过期时间，refresh 也留空，到期后只能重新粘。 */
-    fun manualCredentials(token: String, region: String? = null): Credentials = Credentials(
-        channelAccessToken = token.trim().takeIf(String::isNotBlank),
         channelRegion = region,
     )
 }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.GeneralSecurityException
+import java.security.ProviderException
 import java.util.UUID
 
 enum class ThemePreference { SYSTEM, LIGHT, DARK }
@@ -101,6 +102,8 @@ internal class Preferences(
                     cipher.decrypt(stored).takeIf(String::isNotBlank)
                 } catch (_: GeneralSecurityException) {
                     null
+                } catch (_: ProviderException) {
+                    null
                 } catch (_: IllegalArgumentException) {
                     null
                 }
@@ -121,6 +124,9 @@ internal class Preferences(
         return try {
             cipher.decrypt(encrypted).takeIf(String::isNotBlank)
         } catch (_: GeneralSecurityException) {
+            store.edit { it.remove(githubToken) }
+            null
+        } catch (_: ProviderException) {
             store.edit { it.remove(githubToken) }
             null
         } catch (_: IllegalArgumentException) {

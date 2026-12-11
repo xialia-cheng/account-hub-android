@@ -12,9 +12,14 @@ import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class QuotaCalibrationTest {
@@ -50,6 +55,38 @@ class QuotaCalibrationTest {
         service.recordManual("account", images.copy(percent = 50))
         assertNull(repository.requestedInterval)
         assertNull(repository.account.quotas.single().estimatedTokensRemaining)
+    }
+
+    @Test
+    fun draftDiscoveryIsReadOnlyAndDoesNotReuseSavedKeyAtNewAddress() = runBlocking {
+        val repository = FakeRepository()
+        repository.account = repository.account.copy(baseUrl = "https://saved.example.test/v1")
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.method in setOf("GET", "OPTIONS"))
+            check(request.url.encodedPath.endsWith("/models") || request.method == "OPTIONS")
+            val key = if (request.url.host == "saved.example.test") "test-api-key" else "new-key"
+            val presentedKey = request.header("Authorization")?.removePrefix("Bearer ")
+                ?: request.header("x-goog-api-key") ?: request.header("x-api-key")
+            assertEquals(key, presentedKey)
+            val json = if (request.url.encodedPath == "/v1/models") """{"data":[{"id":"available"}]}""" else """{}"""
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("Test")
+                .body(json.toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+        val service = QuotaService(repository, QuotaProbeAdapter(client), emptyList())
+        val saved = repository.account
+        val edited = saved.copy(baseUrl = "https://new.example.test/v1")
+        assertEquals(listOf("available"), service.discoverModels(saved, null).modelIds)
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { service.discoverModels(edited, null) }
+        }
+        assertEquals(listOf("available"), service.discoverModels(edited, "new-key").modelIds)
+        assertEquals(saved, repository.account)
     }
 
     private class FakeRepository : AccountRepository {

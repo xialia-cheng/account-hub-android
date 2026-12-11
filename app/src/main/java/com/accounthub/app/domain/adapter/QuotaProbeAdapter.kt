@@ -79,6 +79,11 @@ class QuotaProbeAdapter(httpClient: OkHttpClient) {
         )
     }
 
+    suspend fun discoverModels(account: Account, apiKey: String): QuotaProbeResult {
+        require(isValidHeaderSecret(apiKey)) { "请填写有效的 API Key" }
+        return discover(account, providerBase(account.baseUrl), apiKey)
+    }
+
     private suspend fun discover(account: Account, base: HttpUrl, key: String): QuotaProbeResult = coroutineScope {
         val initialFamily = if (account.presetId == "anthropic" ||
             account.upstreamRoutes.ifEmpty { account.enabledRoutes } == setOf(RelayRoute.MESSAGES)

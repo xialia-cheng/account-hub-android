@@ -39,14 +39,21 @@ class RelayForegroundService : Service() {
         activePort = port
         ensureChannel()
         val notification = buildNotification(port)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
+        if (started.isFailure) {
+            stopping = true
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         return START_NOT_STICKY
     }
@@ -57,7 +64,7 @@ class RelayForegroundService : Service() {
 
     override fun onDestroy() {
         val app = application as? AccountHubApplication
-        if (!stopping && app?.relay?.runningPort != null) {
+        if (!stopping && app?.relay?.runningPort == activePort) {
             app.stopRelayFromService(activePort)
         }
         super.onDestroy()
@@ -66,7 +73,7 @@ class RelayForegroundService : Service() {
     private fun stopSyncAndRelay(startId: Int, port: Int) {
         stopping = true
         (application as? AccountHubApplication)?.stopRelayFromService(port)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf(startId)
     }
 

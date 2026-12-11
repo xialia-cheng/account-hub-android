@@ -30,6 +30,53 @@ class RelayIntegrationTest {
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).callTimeout(8, TimeUnit.SECONDS).build()
 
     @Test
+    fun occupiedPortReturnsAnErrorAndAllowsRebinding() = runBlocking {
+        val relay = RelayServer(TestRepository(emptyList()), client)
+        val loopback = java.net.InetAddress.getByName("127.0.0.1")
+        val port = java.net.ServerSocket(0, 1, loopback).use { occupied ->
+            val outcome = com.accounthub.app.util.runSuspendCatching { relay.start(occupied.localPort, token) }
+            assertTrue(outcome.isFailure)
+            assertEquals(null, relay.runningPort)
+            occupied.localPort
+        }
+        try {
+            assertEquals(port, relay.start(port, token))
+        } finally {
+            relay.stop()
+        }
+    }
+
+    @Test
+    fun modelListUsesDiscoveredIdsAndRespectsPoolAndExplicitAliases() = runBlocking {
+        val discovered = upstream("discovered", 1).copy(modelAliases = emptyMap())
+        val aliased = upstream("aliased", 2).copy(poolIds = setOf("other"))
+        val relay = RelayServer(TestRepository(listOf(discovered, aliased)), client)
+        relay.updateDiscoveredModels(discovered.id, listOf("real-model"))
+        relay.updateDiscoveredModels(aliased.id, listOf("hidden-by-alias"))
+        val port = relay.start(0, token)
+        try {
+            val request = Request.Builder()
+                .url("http://127.0.0.1:$port/v1/models")
+                .header("Authorization", "Bearer $token")
+                .build()
+            client.newCall(request).execute().use {
+                assertEquals(200, it.code)
+                val body = it.body!!.string()
+                assertTrue(body.contains("\"id\":\"real-model\""))
+                assertFalse(body.contains("\"id\":\"fast\""))
+            }
+            client.newCall(request.newBuilder().header("x-relay-pool", "other").build()).execute().use {
+                assertEquals(200, it.code)
+                val body = it.body!!.string()
+                assertTrue(body.contains("\"id\":\"fast\""))
+                assertFalse(body.contains("hidden-by-alias"))
+            }
+        } finally {
+            relay.stop()
+        }
+    }
+
+    @Test
     fun nativeForwardingRequiresLocalTokenAndRecordsResolvedModel() = runBlocking {
         MockWebServer().use { primary ->
             MockWebServer().use { secondary ->

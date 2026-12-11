@@ -37,9 +37,9 @@ fun FontScale.displayLabel(): String = when (this) {
 }
 
 fun FontScale.description(): String = when (this) {
-    FontScale.SMALL -> "紧凑高密度，一屏展示更多账号卡片与完整邮箱"
-    FontScale.DEFAULT -> "平衡可读性，确保平台、等级、额度与重置时间完整显示"
-    FontScale.LARGE -> "舒适大字阅读，次要说明自然换行"
+    FontScale.SMALL -> "缩小字号和留白，便于浏览列表"
+    FontScale.DEFAULT -> "默认字号，保留清晰的分组和状态"
+    FontScale.LARGE -> "放大文字，长内容换行或纵向排列"
 }
 
 fun ThemePreference.displayLabel(): String = when (this) {

@@ -1,13 +1,11 @@
 package com.accounthub.app.ui
 
-import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
@@ -16,6 +14,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -27,10 +27,8 @@ import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MailOutline
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,8 +47,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.ui.components.HubDestination
@@ -60,6 +64,7 @@ import com.accounthub.app.ui.screens.AccountEditorSheet
 import com.accounthub.app.ui.screens.AccountsScreen
 import com.accounthub.app.ui.screens.BalanceEstimateDialog
 import com.accounthub.app.ui.screens.InboxScreen
+import com.accounthub.app.ui.screens.MailboxImportSheet
 import com.accounthub.app.ui.screens.ManualQuotaDialog
 import com.accounthub.app.ui.screens.RelayScreen
 import com.accounthub.app.ui.screens.SettingsScreen
@@ -90,29 +95,43 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     val presetsById = remember(hub.presets) { hub.presets.associateBy { it.id } }
 
     val context = LocalContext.current
+    val density = LocalDensity.current
+    var addAccountHeight by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val haptics = rememberHubHaptics()
     val snackbarHostState = remember { SnackbarHostState() }
     val pageStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
-    var destination by rememberSaveable { mutableStateOf(HubDestination.ACCOUNTS) }
+    val navigation by hub.navigation.collectAsStateWithLifecycle()
+    val destination = navigation.destination
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
 
+    var showMailboxImport by remember { mutableStateOf(false) }
     var showEditor by remember { mutableStateOf(false) }
     var showBulkEmailImport by remember { mutableStateOf(false) }
     var showAllGuidesDialog by remember { mutableStateOf(false) }
-    var selectedInboxAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedInboxAccountId = navigation.mailboxId
     var editingAccount by remember { mutableStateOf<Account?>(null) }
+
+    fun openAccountPicker() {
+        editingAccount = null
+        showEditor = true
+    }
+
     var manualQuotaAccount by remember { mutableStateOf<Account?>(null) }
     var totpAccount by remember { mutableStateOf<Account?>(null) }
     var balanceEstimateAccount by remember { mutableStateOf<Account?>(null) }
+    var sensitiveFormWasOpen by rememberSaveable { mutableStateOf(false) }
+    val restoredFormWasOpen = remember { sensitiveFormWasOpen }
+    LaunchedEffect(showMailboxImport, showEditor) {
+        sensitiveFormWasOpen = showMailboxImport || showEditor
+    }
+    LaunchedEffect(Unit) {
+        if (restoredFormWasOpen) snackbarHostState.showSnackbar("表单已关闭，请重新输入未保存的内容")
+    }
     var pendingOAuthAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportName by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportText by rememberSaveable { mutableStateOf<String?>(null) }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> }
 
     val oauthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -161,7 +180,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
 
     BackHandler(enabled = destination != HubDestination.ACCOUNTS) {
         haptics.click()
-        destination = HubDestination.ACCOUNTS
+        hub.navigate(HubDestination.ACCOUNTS)
     }
 
     BackHandler(enabled = searchExpanded) {
@@ -234,6 +253,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
             ?: emailAccounts.firstOrNull()
         val relayCount = remember(state.allAccounts) { state.allAccounts.count(Account::relayEnabled) }
 
+        val inboxId = activeInboxAccount?.id
+        val mailbox = inboxId?.let(mailboxStates::get)
+        LaunchedEffect(destination, inboxId, mailbox?.loadedOnce, mailbox?.items) {
+            if (destination == HubDestination.INBOX && inboxId != null && mailbox?.loadedOnce == true) {
+                hub.restoreMailDetail(inboxId, mailbox.items)
+            }
+        }
+
         val activeGroupFilter = state.customGroupFilter
         val topPillLabel = when (destination) {
             HubDestination.ACCOUNTS -> when {
@@ -242,16 +269,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 else -> "全部工作区"
             }
             HubDestination.INBOX -> activeInboxAccount?.title ?: "收件箱"
-            HubDestination.RELAY -> if (state.runningRelayPort != null) "反代 · :${state.runningRelayPort}" else "反代 · 已停止"
+            HubDestination.RELAY -> "反代网关"
             HubDestination.SETTINGS -> "外观与偏好"
-        }
-        val topPillIcon = when (destination) {
-            HubDestination.ACCOUNTS -> when {
-                state.relayOnlyFilter -> androidx.compose.material.icons.Icons.Rounded.Hub
-                state.customGroupFilter != null -> androidx.compose.material.icons.Icons.Rounded.FolderOpen
-                else -> destination.icon
-            }
-            else -> destination.icon
         }
         val topMenuEntries = when (destination) {
             HubDestination.ACCOUNTS -> buildList {
@@ -313,7 +332,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
                         id = "act_guide",
-                        label = "查看 6 类导入教程",
+                        label = "查看教程与错误提示",
                         icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
                         onClick = { showAllGuidesDialog = true },
                     ),
@@ -327,22 +346,43 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             label = acc.title,
                             icon = androidx.compose.material.icons.Icons.Rounded.MailOutline,
                             selected = acc.id == activeInboxAccount?.id,
-                            onClick = { selectedInboxAccountId = acc.id },
+                            onClick = { hub.navigate(HubDestination.INBOX, acc.id) },
                         ),
                     )
                 }
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
-                        id = "mail_add",
-                        label = "添加邮箱账号",
+                        id = "mail_import",
+                        label = "批量导入邮箱",
                         icon = Icons.Rounded.Add,
                         dividerBefore = emailAccounts.isNotEmpty(),
+                        onClick = { showMailboxImport = true },
+                    ),
+                )
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "mail_add",
+                        label = "手动添加邮箱",
+                        icon = Icons.Rounded.Add,
                         onClick = {
                             editingAccount = null
                             showEditor = true
                         },
                     ),
                 )
+                if (activeInboxAccount != null) {
+                    add(
+                        com.accounthub.app.ui.components.TopMenuEntry(
+                            id = "mail_edit",
+                            label = "编辑当前邮箱授权",
+                            icon = Icons.Rounded.MailOutline,
+                            onClick = {
+                                editingAccount = activeInboxAccount
+                                showEditor = true
+                            },
+                        ),
+                    )
+                }
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
                         id = "mail_bulk_import",
@@ -361,36 +401,6 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 )
             }
             HubDestination.RELAY -> listOf(
-                com.accounthub.app.ui.components.TopMenuEntry(
-                    id = "relay_toggle",
-                    label = if (state.runningRelayPort != null) "停止本地网关" else "启动本地网关",
-                    icon = androidx.compose.material.icons.Icons.Rounded.PowerSettingsNew,
-                    badge = state.runningRelayPort?.let { ":$it" },
-                    onClick = {
-                        val running = state.runningRelayPort != null
-                        val targetPort = state.runningRelayPort ?: state.savedRelayPort
-                        if (!running && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            val granted = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.POST_NOTIFICATIONS,
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (!granted) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        }
-                        hub.setRelay(!running, targetPort)
-                    },
-                ),
-                com.accounthub.app.ui.components.TopMenuEntry(
-                    id = "relay_copy_token",
-                    label = "复制 POCKET_RELAY_TOKEN",
-                    icon = androidx.compose.material.icons.Icons.Rounded.Key,
-                    onClick = {
-                        scope.launch {
-                            copyToClipboard("POCKET_RELAY_TOKEN", hub.relayToken(), sensitive = true)
-                        }
-                    },
-                ),
                 com.accounthub.app.ui.components.TopMenuEntry(
                     id = "relay_guide",
                     label = "查看客户端接入教程",
@@ -423,7 +433,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 ),
                 com.accounthub.app.ui.components.TopMenuEntry(
                     id = "settings_guide",
-                    label = "查看 6 类导入教程",
+                    label = "查看教程与错误提示",
                     icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
                     dividerBefore = true,
                     onClick = { showAllGuidesDialog = true },
@@ -431,6 +441,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
             )
         }
 
+        val hasAccountAction = destination == HubDestination.ACCOUNTS && state.allAccounts.isNotEmpty()
+        val accountActionClearance = if (hasAccountAction) {
+            with(density) {
+                addAccountHeight.toDp() + 16.dp
+            }
+        } else {
+            0.dp
+        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.surface,
@@ -439,7 +457,6 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 HubTopBar(
                     current = destination,
                     pillLabel = topPillLabel,
-                    pillIcon = topPillIcon,
                     menuEntries = topMenuEntries,
                     searchQuery = state.searchQuery,
                     searchExpanded = searchExpanded,
@@ -452,28 +469,31 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 )
             },
             bottomBar = {
-                val hasUpdate = updateState is com.accounthub.app.update.UpdateState.Available ||
-                    updateState is com.accounthub.app.update.UpdateState.ReadyToInstall
                 com.accounthub.app.ui.components.HubBottomBar(
                     current = destination,
-                    onSelectDestination = { target -> destination = target },
-                    relayRunningPort = state.runningRelayPort,
-                    hasUpdateAvailable = hasUpdate,
+                    onSelectDestination = { hub.navigate(it) },
+                    relayRunningPort = state.runningRelayPort.takeIf { state.relayProgress == null },
+                    hasUpdateAvailable = updateState is com.accounthub.app.update.UpdateState.Available ||
+                        updateState is com.accounthub.app.update.UpdateState.ReadyToInstall,
                 )
             },
             floatingActionButton = {
-                if (destination == HubDestination.ACCOUNTS && state.allAccounts.isNotEmpty()) {
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            haptics.click()
-                            editingAccount = null
-                            showEditor = true
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                        text = { Text("添加账号") },
-                    )
+                if (hasAccountAction) {
+                    Box(Modifier.imePadding()) {
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                haptics.click()
+                                openAccountPicker()
+                            },
+                            modifier = Modifier
+                                .onSizeChanged { addAccountHeight = it.height }
+                                .semantics { contentDescription = "添加账号" },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                            text = { Text("添加账号", modifier = Modifier.clearAndSetSemantics {}) },
+                        )
+                    }
                 }
             },
         ) { innerPadding ->
@@ -482,6 +502,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .imePadding(),
                 transitionSpec = {
                     val isForward = targetState.ordinal >= initialState.ordinal
@@ -505,10 +526,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 hub.setSearch("")
                                 searchExpanded = false
                             },
-                            onAddAccount = {
-                                editingAccount = null
-                                showEditor = true
-                            },
+                            onAddAccount = ::openAccountPicker,
+                            floatingActionClearance = accountActionClearance,
                             onOpenImportGuide = {
                                 showAllGuidesDialog = true
                             },
@@ -527,8 +546,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             onEstimateBalance = { account -> balanceEstimateAccount = account },
                             onOpenConsole = ::openConsole,
                             onOpenMailbox = { account ->
-                                selectedInboxAccountId = account.id
-                                destination = HubDestination.INBOX
+                                hub.navigate(HubDestination.INBOX, account.id)
                             },
                             onCopyEmail = { email -> copyToClipboard("邮箱地址", email, sensitive = false) },
                         )
@@ -538,6 +556,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             presetsById = presetsById,
                             mailboxStates = mailboxStates,
                             mailDetailState = mailDetailState,
+                            onImportMailboxes = { showMailboxImport = true },
                             onRefreshMailbox = hub::refreshMailbox,
                             onFetchCapacity = hub::fetchMailCapacity,
                             onOpenMailDetail = hub::openMailDetail,
@@ -547,21 +566,21 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             onSendMail = hub::sendMail,
                             onStartOAuth = { accountId, config ->
                                 scope.launch {
-                                    runCatching { hub.authorizationIntent(accountId, config) }
-                                        .onSuccess { intent ->
-                                            pendingOAuthAccountId = accountId
-                                            oauthLauncher.launch(intent)
-                                        }
-                                        .onFailure { err ->
-                                            snackbarHostState.showSnackbar(err.message ?: "请先在账号中配置 OAuth Client ID")
-                                        }
+                                    runCatching {
+                                        val intent = hub.authorizationIntent(accountId, config)
+                                        pendingOAuthAccountId = accountId
+                                        oauthLauncher.launch(intent)
+                                    }.onFailure { err ->
+                                        pendingOAuthAccountId = null
+                                        snackbarHostState.showSnackbar(err.message ?: "请先在账号中配置 OAuth Client ID 并安装浏览器")
+                                    }
                                 }
                             },
                             onOpenConsole = ::openConsole,
                             onCopyText = ::copyToClipboard,
                             onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                             externalSelectedAccountId = activeInboxAccount?.id,
-                            onSelectedAccountChange = { id -> selectedInboxAccountId = id },
+                            onSelectedAccountChange = { id -> hub.navigate(HubDestination.INBOX, id) },
                         )
 
                         HubDestination.RELAY -> {
@@ -575,10 +594,17 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 onReadPoolStatus = hub::relaySchedulerSnapshot,
                                 onClearCooldown = hub::clearRelayCooldown,
                                 onCopyText = ::copyToClipboard,
+                                onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                                 onSaveConfigFile = { filename, text ->
                                     pendingExportName = filename
                                     pendingExportText = text
-                                    createDocumentLauncher.launch(filename)
+                                    runCatching { createDocumentLauncher.launch(filename) }.onFailure {
+                                        pendingExportName = null
+                                        pendingExportText = null
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("未找到系统文件选择器，请改用「复制内容」")
+                                        }
+                                    }
                                 },
                             )
                         }
@@ -633,15 +659,34 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 }
                             },
                             onOpenUrl = ::openConsole,
+                            onOpenTutorial = { showAllGuidesDialog = true },
                         )
                     }
                 }
             }
         }
 
-        if (showAllGuidesDialog) {
-            com.accounthub.app.ui.screens.AllImportGuidesDialog(
-                onDismiss = { showAllGuidesDialog = false },
+        if (showMailboxImport) {
+            MailboxImportSheet(
+                onPreview = hub::previewMailboxImport,
+                onImport = hub::importMailbox,
+                onOpenInbox = { account ->
+                    hub.navigate(HubDestination.INBOX, account.id)
+                    showMailboxImport = false
+                },
+                onSetAuthorization = { account, needsClientId ->
+                    hub.navigate(HubDestination.INBOX, account.id)
+                    showMailboxImport = false
+                    if (account.authType != com.accounthub.app.domain.model.AuthType.OAUTH2 || needsClientId) {
+                        editingAccount = account
+                        showEditor = true
+                    }
+                },
+                onManualAdd = {
+                    showMailboxImport = false
+                    openAccountPicker()
+                },
+                onDismiss = { showMailboxImport = false },
             )
         }
 
@@ -663,21 +708,45 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 editingAccount = editingAccount,
                 presets = hub.presets,
                 onNewAccount = hub::newAccount,
-                onSaveAndVerify = hub::saveAndVerify,
+                onSaveAndVerify = { account, credentials ->
+                    hub.saveAndVerify(account, credentials).onSuccess {
+                        if (destination == HubDestination.INBOX && credentials?.password != null &&
+                            account.category == com.accounthub.app.domain.model.Category.EMAIL
+                        ) {
+                            hub.refreshMailbox(account.id, fullReload = true)
+                        }
+                    }
+                },
                 onAutoProbe = { id -> hub.probe(id, discoverModels = true) },
+                onDiscoverApiModels = hub::discoverApiModels,
                 onOpenUrl = ::openConsole,
+                onOpenTutorial = { showAllGuidesDialog = true },
+                onCopyText = { label, value -> copyToClipboard(label, value) },
                 channelSignIn = state.channelSignIn,
                 channelSignedInIds = state.credentialPresence.filterValues { it }.keys,
                 channelRegions = state.channelRegions,
+                modelResults = state.quotaResults,
+                modelErrors = state.probeErrors,
                 onChannelStart = hub::startChannelSignIn,
+                onChannelVerify = hub::verifySavedChannel,
                 onChannelCode = hub::submitChannelCode,
-                onChannelToken = { id, raw -> hub.submitChannelToken(id, raw, state.channelRegions[id]) },
+                onChannelToken = hub::submitChannelToken,
                 onChannelRegion = hub::setChannelRegion,
+                onLoadChannelRegion = hub::loadChannelRegion,
                 onChannelCancel = hub::cancelChannelSignIn,
+                onDiscardChannelDraft = hub::discardUnauthenticatedChannelDraft,
                 onDismiss = {
                     showEditor = false
                     editingAccount = null
                 },
+            )
+        }
+
+        if (showAllGuidesDialog) {
+            com.accounthub.app.ui.screens.AllImportGuidesDialog(
+                onCopyText = { label, value -> copyToClipboard(label, value) },
+                onOpenUrl = ::openConsole,
+                onDismiss = { showAllGuidesDialog = false },
             )
         }
 

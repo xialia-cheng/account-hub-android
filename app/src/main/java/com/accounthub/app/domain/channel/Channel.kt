@@ -231,6 +231,12 @@ enum class Channel(
             deviceLoginUrl = "https://qoder.com/device/selectAccounts",
             pollEndpoint = "https://openapi.qoder.sh/api/v1/deviceToken/poll",
             clientId = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb",
+            regionEndpoints = mapOf(
+                "cn" to PollEndpoints(
+                    deviceLoginUrl = "https://qoder.com.cn/device/selectAccounts",
+                    pollEndpoint = "https://openapi.qoder.com.cn/api/v1/deviceToken/poll",
+                ),
+            ),
         ),
         upstream = UpstreamSpec(
             baseUrl = "https://api1.qoder.sh",
@@ -298,8 +304,14 @@ sealed interface OAuthSpec {
         val deviceLoginUrl: String,
         val pollEndpoint: String,
         val clientId: String,
-    ) : OAuthSpec
+        val regionEndpoints: Map<String, PollEndpoints> = emptyMap(),
+    ) : OAuthSpec {
+        fun endpoints(region: String?): PollEndpoints =
+            regionEndpoints[region] ?: PollEndpoints(deviceLoginUrl, pollEndpoint)
+    }
 }
+
+data class PollEndpoints(val deviceLoginUrl: String, val pollEndpoint: String)
 
 /** 上游真实端点。 */
 data class UpstreamSpec(

@@ -3,6 +3,7 @@ package com.accounthub.app.domain.channel
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.util.awaitResponse
+import com.accounthub.app.util.isValidHeaderSecret
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -19,6 +20,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /** 换到的 token 结果。 */
 data class ChannelTokens(
@@ -26,6 +28,8 @@ data class ChannelTokens(
     val refreshToken: String?,
     val expiresAtEpochMs: Long?,
 )
+
+internal data class QoderIdentity(val uid: String, val name: String, val userType: String)
 
 /** 设备码流程的用户可见信息。 */
 data class DeviceCodeChallenge(
@@ -37,7 +41,11 @@ data class DeviceCodeChallenge(
 )
 
 /** 通道鉴权失败。所有可展示给用户的失败都走这里，message 直接上界面。 */
-class ChannelAuthException(message: String, val statusCode: Int = 0) : IOException(message)
+class ChannelAuthException(
+    message: String,
+    val statusCode: Int = 0,
+    internal val isTransient: Boolean = false,
+) : IOException(message)
 
 /**
  * 各订阅通道的 OAuth 实现。
@@ -45,7 +53,7 @@ class ChannelAuthException(message: String, val statusCode: Int = 0) : IOExcepti
  * 请求一律按官方客户端的形态发：UA 用通道自己的、表单字段与官方一致、专属头一个不少。
  * 上游就是靠这些判断「请求是不是官方客户端发的」。
  *
- * 本类全部是阻塞方法，调用方负责切到 IO 线程（RelayServer 用 runInterruptible）。
+ * 阻塞方法由调用方切到 IO 线程；`suspend` 轮询方法内部已切到 `Dispatchers.IO`。
  */
 class ChannelAuth(private val http: OkHttpClient) {
 
@@ -60,10 +68,10 @@ class ChannelAuth(private val http: OkHttpClient) {
      * 手机上没有 localhost 服务，redirect 仍用官方那个 localhost 端口——浏览器跳过去
      * 会打不开页面，但地址栏里的 `?code=...` 正是要的东西，用户粘回来即可。
      */
-    fun authorizationUrl(channel: Channel, state: String, verifier: String): String {
+    fun authorizationUrl(channel: Channel, state: String, verifier: String, region: String? = null): String {
         // Qoder 这类没有本机回调：授权页只认 nonce / challenge，登录完成后靠轮询取 token。
         (channel.oauth as? OAuthSpec.PkcePoll)?.let { spec ->
-            return spec.deviceLoginUrl.toHttpUrl().newBuilder()
+            return spec.endpoints(region).deviceLoginUrl.toHttpUrl().newBuilder()
                 .addQueryParameter("nonce", state)
                 .addQueryParameter("challenge", DeviceIdentity.codeChallenge(verifier))
                 .addQueryParameter("challenge_method", "S256")
@@ -85,31 +93,21 @@ class ChannelAuth(private val http: OkHttpClient) {
         return url.build().toString()
     }
 
-    /**
-     * 从用户粘回来的内容里取出授权码。
-     *
-     * 用户可能粘整条回调 URL，也可能只粘 code，两种都认。
-     */
-    fun extractCode(raw: String): String {
-        val text = raw.trim()
-        if (text.isEmpty()) throw ChannelAuthException("请粘贴回调地址或授权码")
-        if (!text.startsWith("http", ignoreCase = true)) return text
-        val url = runCatching { text.toHttpUrl() }
-            .getOrElse { throw ChannelAuthException("回调地址格式不正确") }
-        url.queryParameter("error")?.let { error ->
-            val description = url.queryParameter("error_description") ?: error
-            throw ChannelAuthException("授权被拒绝：$description")
+    fun extractCallbackCode(channel: Channel, raw: String, expectedState: String): String {
+        val spec = channel.oauth as? OAuthSpec.PkceLoopback
+            ?: throw ChannelAuthException("该通道不支持回调登录")
+        val url = runCatching { raw.trim().toHttpUrl() }
+            .getOrElse { throw ChannelAuthException("请粘贴完整的回调地址") }
+        val callback = url.newBuilder().query(null).fragment(null).build()
+        if (callback != spec.redirectUri.toHttpUrl()) {
+            throw ChannelAuthException("回调地址与当前授权不匹配，请重新发起登录")
         }
-        return url.queryParameter("code")?.takeIf { it.isNotBlank() }
-            ?: throw ChannelAuthException("回调地址里没有 code 参数")
-    }
-
-    /** 校验回调 state 与发起时一致，防止拿错回调去换 token。 */
-    fun verifyState(raw: String, expected: String) {
-        if (!raw.trim().startsWith("http", ignoreCase = true)) return
-        val url = runCatching { raw.toHttpUrl() }.getOrNull() ?: return
-        val returned = url.queryParameter("state") ?: return
-        if (returned != expected) throw ChannelAuthException("state 不匹配，请重新发起登录")
+        if (url.queryParameterValues("state").singleOrNull() != expectedState) {
+            throw ChannelAuthException("回调 state 缺失或不匹配，请重新发起登录")
+        }
+        if (url.queryParameter("error") != null) throw ChannelAuthException("授权被拒绝")
+        return url.queryParameterValues("code").singleOrNull()?.takeIf { it.isNotBlank() }
+            ?: throw ChannelAuthException("回调地址缺少有效的授权码")
     }
 
     // ------------------------------------------------------------ PKCE 换 token
@@ -169,6 +167,7 @@ class ChannelAuth(private val http: OkHttpClient) {
         val spec = channel.oauth as? OAuthSpec.DeviceCode
             ?: throw ChannelAuthException("该通道不支持设备码登录")
         var interval = challenge.intervalSeconds
+        var transientErrors = 0
         val deadline = System.currentTimeMillis() + challenge.expiresInSeconds * 1000L
         while (System.currentTimeMillis() < deadline) {
             delay(interval * 1000L)
@@ -177,7 +176,13 @@ class ChannelAuth(private val http: OkHttpClient) {
                 .add("device_code", challenge.deviceCode)
                 .add("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
                 .build()
-            val (status, json) = formJson(channel, spec.tokenEndpoint, form)
+            val (status, json) = try {
+                withContext(Dispatchers.IO) { formJson(channel, spec.tokenEndpoint, form) }
+            } catch (err: ChannelAuthException) {
+                if (err.isTransient && ++transientErrors <= 3) continue
+                throw err
+            }
+            transientErrors = 0
             val token = json.text("access_token")
             if (status in 200..299 && token != null) return tokensFrom(json)
             when (json.text("error")) {
@@ -203,10 +208,11 @@ class ChannelAuth(private val http: OkHttpClient) {
         nonce: String,
         timeoutSeconds: Int = 600,
         intervalSeconds: Int = 3,
+        region: String? = null,
     ): ChannelTokens {
         val spec = channel.oauth as? OAuthSpec.PkcePoll
             ?: throw ChannelAuthException("该通道不支持轮询登录")
-        val url = spec.pollEndpoint.toHttpUrl().newBuilder()
+        val url = spec.endpoints(region).pollEndpoint.toHttpUrl().newBuilder()
             .addQueryParameter("nonce", nonce)
             .addQueryParameter("verifier", verifier)
             .addQueryParameter("challenge_method", "S256")
@@ -217,15 +223,25 @@ class ChannelAuth(private val http: OkHttpClient) {
             .header("User-Agent", channel.fingerprint.userAgent)
             .get()
             .build()
+        var transientErrors = 0
         val deadline = System.currentTimeMillis() + timeoutSeconds * 1000L
         while (System.currentTimeMillis() < deadline) {
             delay(intervalSeconds * 1000L)
-            val (status, json) = runCatching { execute(request) }
-                .getOrElse { continue }
+            val (status, json) = try {
+                withContext(Dispatchers.IO) { execute(request) }
+            } catch (err: ChannelAuthException) {
+                if (err.statusCode == 404) {
+                    transientErrors = 0
+                    continue
+                }
+                if (err.isTransient && ++transientErrors <= 5) continue
+                throw err
+            }
+            transientErrors = 0
             // 404 = 用户还没在网页上完成授权。
             if (status == 404) continue
-            val token = json.text("token") ?: json.text("access_token")
-            if (status in 200..299 && token != null) return tokensFrom(json)
+            val token = json.text("access_token") ?: json.text("token")
+            if (status in 200..299 && token != null) return tokensFrom(json, token)
             if (status in 200..299) continue
             throw ChannelAuthException("登录失败（HTTP $status）", status)
         }
@@ -237,6 +253,9 @@ class ChannelAuth(private val http: OkHttpClient) {
      * Copilot 会话 token。
      */
     suspend fun exchangeCopilotSession(githubToken: String): ChannelTokens {
+        if (!isValidHeaderSecret(githubToken)) {
+            throw ChannelAuthException("GitHub 令牌包含非法字符")
+        }
         val request = Request.Builder()
             .url("https://api.github.com/copilot_internal/v2/token")
             .header("Authorization", "token $githubToken")
@@ -247,18 +266,64 @@ class ChannelAuth(private val http: OkHttpClient) {
             .get()
             .build()
         val (status, json) = execute(request)
-        val token = json.text("token")
-            ?: throw ChannelAuthException("Copilot 会话换取失败（HTTP $status）", status)
+        if (status !in 200..299) throw ChannelAuthException("Copilot 会话换取失败（HTTP $status）", status)
+        val token = json.text("token")?.takeIf(::isValidHeaderSecret)
+            ?: throw ChannelAuthException("Copilot 会话响应缺少有效令牌（HTTP $status）", status)
         val raw = json.long("expires_at")
         val expiresAt = raw?.let { if (it < 10_000_000_000L) it * 1000 else it }
         // refreshToken 存 GitHub token，续期时还要用它再换一次会话 token。
         return ChannelTokens(accessToken = token, refreshToken = githubToken, expiresAtEpochMs = expiresAt)
     }
 
+    private val qoderIdentityHttp = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    internal fun qoderIdentity(token: String, region: String?): QoderIdentity {
+        if (!isValidHeaderSecret(token)) throw ChannelAuthException("Qoder 凭证格式无效，请重新授权")
+        val oauth = Channel.QODER.oauth as OAuthSpec.PkcePoll
+        val url = oauth.endpoints(region).pollEndpoint.toHttpUrl().newBuilder()
+            .encodedPath("/api/v1/userinfo")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        return qoderIdentityHttp.newCall(request).execute().use { response ->
+            val source = response.body?.source()
+            val body = if (source != null && !source.request(65_537L)) {
+                runCatching { appJson.parseToJsonElement(source.readUtf8()) as? JsonObject }.getOrNull()
+            } else {
+                null
+            }
+            val data = body?.get("data") as? JsonObject
+            if (response.code == 401 || qoderLoginExpired(body) || qoderLoginExpired(data)) {
+                throw ChannelAuthException(QODER_LOGIN_EXPIRED, 401)
+            }
+            if (!response.isSuccessful) {
+                throw ChannelAuthException("无法读取 Qoder 账号身份（HTTP ${response.code}）", response.code)
+            }
+            val identity = data ?: body
+            val uid = sequenceOf("id", "userId", "uid").firstNotNullOfOrNull { identity?.text(it) }
+                ?.takeIf(::isValidHeaderSecret)
+                ?: throw ChannelAuthException("Qoder 未返回可用的账号身份，请确认所选区域后重新授权")
+            QoderIdentity(
+                uid = uid,
+                name = identity?.text("name").orEmpty(),
+                userType = identity?.text("userType") ?: "personal_standard",
+            )
+        }
+    }
+
     // ------------------------------------------------------------------- 续期
 
     /** 通道能否自动续期；ManualToken 只能重新粘贴。 */
-    fun canRefresh(channel: Channel): Boolean = channel.oauth !is OAuthSpec.ManualToken
+    fun canRefresh(channel: Channel): Boolean =
+        channel.oauth is OAuthSpec.PkceLoopback || channel.oauth is OAuthSpec.DeviceCode
 
     /** 用 refresh_token 续期。 */
     suspend fun refresh(channel: Channel, credentials: Credentials): ChannelTokens {
@@ -279,7 +344,7 @@ class ChannelAuth(private val http: OkHttpClient) {
             .apply { if (scope.isNotBlank()) add("scope", scope) }
             .build()
         val (status, json) = formJson(channel, endpoint, form)
-        if (json.text("access_token") == null) {
+        if (status !in 200..299 || json.text("access_token") == null) {
             throw ChannelAuthException("登录已失效，请重新登录（HTTP $status）", status)
         }
         return tokensFrom(json).copy(
@@ -335,12 +400,12 @@ class ChannelAuth(private val http: OkHttpClient) {
 
     // --------------------------------------------------------------- HTTP 细节
 
-    private fun tokensFrom(json: JsonObject): ChannelTokens {
-        val token = json.text("access_token")
-            ?: throw ChannelAuthException("响应缺少 access_token")
+    private fun tokensFrom(json: JsonObject, token: String? = json.text("access_token")): ChannelTokens {
+        val accessToken = token?.takeIf(::isValidHeaderSecret)
+            ?: throw ChannelAuthException("响应缺少有效的 access token")
         val expiry = json.long("expires_at")?.let { if (it < 10_000_000_000L) it * 1000 else it }
             ?: json.long("expires_in")?.let { System.currentTimeMillis() + it * 1000 }
-        return ChannelTokens(token, json.text("refresh_token"), expiry)
+        return ChannelTokens(accessToken, json.text("refresh_token"), expiry)
     }
 
     private suspend fun postForm(
@@ -348,7 +413,11 @@ class ChannelAuth(private val http: OkHttpClient) {
         endpoint: String,
         form: FormBody,
         withIdentity: Boolean,
-    ): ChannelTokens = tokensFrom(formJson(channel, endpoint, form, withIdentity).second)
+    ): ChannelTokens {
+        val (status, json) = formJson(channel, endpoint, form, withIdentity)
+        if (status !in 200..299) throw ChannelAuthException("换取令牌失败（HTTP $status）", status)
+        return tokensFrom(json)
+    }
 
     private suspend fun postJson(channel: Channel, endpoint: String, form: FormBody): JsonObject =
         formJson(channel, endpoint, form).second
@@ -380,7 +449,12 @@ class ChannelAuth(private val http: OkHttpClient) {
         } catch (error: ChannelAuthException) {
             throw error
         } catch (error: IOException) {
-            throw ChannelAuthException("请求失败，请检查网络：${error.message ?: "未知错误"}")
+            throw ChannelAuthException(
+                message = "请求失败，请检查网络：${error.message ?: "未知错误"}",
+                isTransient = true,
+            )
+        } catch (error: IllegalArgumentException) {
+            throw ChannelAuthException(error.message ?: "请求参数不合法")
         }
         response.use { resolved ->
             val body = resolved.body?.string().orEmpty()

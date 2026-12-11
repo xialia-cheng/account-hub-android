@@ -213,10 +213,15 @@ class MailAdapter {
                 val freshCursor = cursor?.takeIf { it.uidValidity == validity && it.uid >= 0 }
                 val rawMessages = if (freshCursor == null) {
                     val count = folder.messageCount
-                    if (count == 0) emptyArray() else folder.getMessages(maxOf(1, count - limit + 1), count)
+                    if (count <= 0) emptyArray() else folder.getMessages(maxOf(1, count - limit + 1), count)
                 } else {
-                    val end = folder.uidNext - 1
-                    if (end <= freshCursor.uid) emptyArray() else folder.getMessagesByUID(freshCursor.uid + 1, end)
+                    val uidNext = folder.uidNext
+                    if (uidNext > 0) {
+                        val end = uidNext - 1
+                        if (end <= freshCursor.uid) emptyArray() else folder.getMessagesByUID(freshCursor.uid + 1, end)
+                    } else {
+                        folder.getMessagesByUID(freshCursor.uid + 1, UIDFolder.LASTUID)
+                    }
                 }
                 val messages = if (rawMessages.size > limit) {
                     rawMessages.copyOfRange(rawMessages.size - limit, rawMessages.size)
@@ -364,8 +369,10 @@ class MailAdapter {
             "请填写合法的收件人邮箱地址"
         }
         require('\r' !in subject && '\n' !in subject) { "邮件主题不能包含换行符" }
-        val username = requireNotNull(credentials.username)
-        val secret = requireNotNull(oauthAccessToken ?: credentials.password)
+        val username = credentials.username?.takeIf(String::isNotBlank)
+            ?: throw IllegalArgumentException("请先在账号设置中填写邮箱登录用户名")
+        val secret = (oauthAccessToken ?: credentials.password)?.takeIf(String::isNotBlank)
+            ?: throw IllegalArgumentException("请先在账号设置中填写邮箱授权码或完成 OAuth 授权")
         val effectiveFrom = fromAddress
             ?.takeIf { '@' in it && '\r' !in it && '\n' !in it }
             ?: username
@@ -409,33 +416,41 @@ class MailAdapter {
             val isAttachment = disposition.equals(Part.ATTACHMENT, ignoreCase = true)
 
             when {
-                part.isMimeType("multipart/*") -> {
+                runCatching { part.isMimeType("multipart/*") }.getOrDefault(false) -> {
                     val multipart = runCatching { part.content as? Multipart }.getOrNull() ?: return
-                    for (idx in 0 until multipart.count) {
-                        collect(multipart.getBodyPart(idx), depth + 1)
+                    val count = runCatching { multipart.count }.getOrDefault(0)
+                    for (idx in 0 until count) {
+                        runCatching { multipart.getBodyPart(idx) }.getOrNull()?.let { bodyPart ->
+                            collect(bodyPart, depth + 1)
+                        }
                     }
                 }
-                part.isMimeType("message/rfc822") -> {
+                runCatching { part.isMimeType("message/rfc822") }.getOrDefault(false) -> {
                     val nested = runCatching { part.content as? Part }.getOrNull() ?: return
                     collect(nested, depth + 1)
                 }
-                !isAttachment && part.isMimeType("text/plain") && (fileName.isNullOrBlank() || plainBuilder.isEmpty()) -> {
+                !isAttachment && runCatching { part.isMimeType("text/plain") }.getOrDefault(false) &&
+                    (fileName.isNullOrBlank() || plainBuilder.isEmpty()) -> {
                     val text = extractTextContent(part)
                     if (text.isNotBlank()) {
                         if (plainBuilder.isNotEmpty()) plainBuilder.append("\n\n")
                         plainBuilder.append(text)
                     }
                 }
-                !isAttachment && part.isMimeType("text/html") && (fileName.isNullOrBlank() || htmlBuilder.isEmpty()) -> {
+                !isAttachment && runCatching { part.isMimeType("text/html") }.getOrDefault(false) &&
+                    (fileName.isNullOrBlank() || htmlBuilder.isEmpty()) -> {
                     val html = extractTextContent(part)
                     if (html.isNotBlank()) {
                         if (htmlBuilder.isNotEmpty()) htmlBuilder.append("\n")
                         htmlBuilder.append(html)
                     }
                 }
-                !contentId.isNullOrBlank() && part.isMimeType("image/*") -> {
-                    val mime = part.contentType.substringBefore(';').trim().lowercase(Locale.ROOT)
-                    val bytes = readBoundedBytes(part.inputStream, MAX_INLINE_IMAGE_BYTES)
+                !contentId.isNullOrBlank() && runCatching { part.isMimeType("image/*") }.getOrDefault(false) -> {
+                    val mime = runCatching { part.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) }
+                        .getOrNull()
+                        ?.takeIf { it.startsWith("image/") }
+                        ?: "image/png"
+                    val bytes = runCatching { readBoundedBytes(part.inputStream, MAX_INLINE_IMAGE_BYTES) }.getOrNull()
                     if (bytes != null && totalInlineBytes + bytes.size <= MAX_TOTAL_INLINE_BYTES) {
                         totalInlineBytes += bytes.size
                         val encoded = Base64.getEncoder().encodeToString(bytes)
@@ -443,7 +458,9 @@ class MailAdapter {
                     }
                 }
                 isAttachment || !fileName.isNullOrBlank() -> {
-                    val mime = runCatching { part.contentType.substringBefore(';').trim() }.getOrDefault("application/octet-stream")
+                    val mime = runCatching { part.contentType?.substringBefore(';')?.trim() }.getOrNull()
+                        ?.takeIf(String::isNotBlank)
+                        ?: "application/octet-stream"
                     val size = runCatching { part.size.toLong().coerceAtLeast(0L) }.getOrDefault(0L)
                     attachments += MailAttachment(
                         filename = fileName?.ifBlank { "未命名附件" } ?: "未命名附件",
@@ -501,8 +518,10 @@ class MailAdapter {
         oauthAccessToken: String?,
         block: (IMAPStore) -> T,
     ): T {
-        val username = requireNotNull(credentials.username)
-        val secret = requireNotNull(oauthAccessToken ?: credentials.password)
+        val username = credentials.username?.takeIf(String::isNotBlank)
+            ?: throw IllegalArgumentException("请先在账号设置中填写邮箱登录用户名")
+        val secret = (oauthAccessToken ?: credentials.password)?.takeIf(String::isNotBlank)
+            ?: throw IllegalArgumentException("请先在账号设置中填写邮箱授权码或完成 OAuth 授权")
         val store = session("imaps", oauthAccessToken != null).getStore("imaps") as IMAPStore
         return store.use {
             it.connect(preset.imapHost, preset.imapPort, username, secret)
