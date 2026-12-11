@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -103,13 +104,12 @@ fun ChannelSignInSection(
         // 分区域：只有分了国内 / 国际的通道才显示。
         if (channel.upstream.regionBases.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { onSetRegion(null) }, enabled = region == null) {
-                    Text("默认区", style = MaterialTheme.typography.labelMedium)
-                }
-                channel.upstream.regionBases.keys.forEach { key ->
-                    TextButton(onClick = { onSetRegion(key) }, enabled = region != key) {
-                        Text(regionLabel(key), style = MaterialTheme.typography.labelMedium)
-                    }
+                (listOf(null) + channel.upstream.regionBases.keys).forEach { option ->
+                    FilterChip(
+                        selected = region == option,
+                        onClick = { if (region != option) onSetRegion(option) },
+                        label = { Text(option?.let(::regionLabel) ?: "默认区") },
+                    )
                 }
                 CopyAccountValue("账号区域", region?.let(::regionLabel) ?: "默认区", onCopyText)
             }
