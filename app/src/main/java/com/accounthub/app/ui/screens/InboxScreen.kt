@@ -88,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.LinkAnnotation
@@ -796,7 +797,7 @@ private fun MailDetailSheet(
         mutableStateOf(if (hasHtml) MailBodyMode.HTML else MailBodyMode.PLAIN)
     }
     var showRemoteImages by remember(accountId, detail?.uid) { mutableStateOf(true) }
-    val appDark = MaterialTheme.colorScheme.surface == com.accounthub.app.ui.theme.HubDarkCanvas
+    val appDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     var readingOverride by remember(accountId, detail?.uid) { mutableStateOf<Boolean?>(null) }
     val darkReadMode = readingOverride ?: appDark
     var detailsExpanded by rememberSaveable(accountId, header.uid) { mutableStateOf(false) }

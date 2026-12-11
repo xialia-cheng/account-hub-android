@@ -74,7 +74,11 @@ class CompactUiSmokeTest {
                     app.preferences.setTheme(if (size == FontScale.LARGE) ThemePreference.DARK else ThemePreference.LIGHT)
                 }
                 ActivityScenario.launch(MainActivity::class.java).use {
-                    automation.awaitUi("添加账号")
+                    val add = automation.bounds("添加账号", clickable = true)
+                    val settingsTab = automation.bounds("设置", clickable = true)
+                    val maxGap = (24 * app.resources.displayMetrics.density).roundToInt()
+                    assertTrue("Add account stays on the right", add.centerX() >= settingsTab.left)
+                    assertTrue("Add account stays just above the bottom navigation", settingsTab.top - add.bottom in 0..maxGap)
                     automation.tapUi("添加账号")
                     automation.awaitUi("搜索平台或订阅通道")
                     automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)

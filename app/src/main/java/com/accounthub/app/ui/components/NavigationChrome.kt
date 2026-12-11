@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -35,6 +34,8 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -307,10 +308,11 @@ fun HubBottomBar(
     current: HubDestination,
     onSelectDestination: (HubDestination) -> Unit,
     relayRunningPort: Int?,
+    hasUpdateAvailable: Boolean = false,
 ) {
     val haptics = rememberHubHaptics()
     val stacked = useStackedRows()
-    Surface(color = MaterialTheme.colorScheme.background) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Row(
             modifier = Modifier.fillMaxWidth()
                 .windowInsetsPadding(NavigationBarDefaults.windowInsets)
@@ -332,20 +334,37 @@ fun HubBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    val ink = MaterialTheme.colorScheme.onSurface
-                    val iconColor = if (selected) ink else MaterialTheme.colorScheme.onSurfaceVariant
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(destination.icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
-                        if (destination == HubDestination.RELAY && relayRunningPort != null) {
-                            Box(Modifier.align(Alignment.TopEnd).size(6.dp).background(com.accounthub.app.ui.theme.HubAccent, CircleShape))
+                    val iconColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val showBadge = (destination == HubDestination.RELAY && relayRunningPort != null) ||
+                            (destination == HubDestination.SETTINGS && hasUpdateAvailable)
+                        if (showBadge) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = if (destination == HubDestination.SETTINGS) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.tertiary
+                                        },
+                                    )
+                                },
+                            ) {
+                                Icon(destination.icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
+                            }
+                        } else {
+                            Icon(destination.icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
                         }
                     }
                     Text(
                         destination.label,
-                        color = iconColor,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
-                        ),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
                         textAlign = TextAlign.Center,
                     )
                 }

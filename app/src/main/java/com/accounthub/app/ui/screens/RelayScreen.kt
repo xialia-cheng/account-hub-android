@@ -61,7 +61,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -95,7 +94,6 @@ import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.components.pathHint
 import com.accounthub.app.ui.components.rememberHubHaptics
-import com.accounthub.app.ui.theme.HubAccent
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
 import kotlinx.coroutines.delay
@@ -241,7 +239,7 @@ fun RelayScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (isRunning && !busy) Box(Modifier.size(8.dp).background(HubAccent, CircleShape))
+                            if (isRunning && !busy) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.tertiary, CircleShape))
                             Text(
                                 text = when (state.relayProgress) {
                                     RelayProgress.STARTING -> "启动中"
@@ -736,15 +734,15 @@ private fun RelaySwitch(checked: Boolean, enabled: Boolean, onCheckedChange: (Bo
         Box(
             modifier = Modifier
                 .size(width = 48.dp, height = 28.dp)
-                .background(if (checked) HubAccent else MaterialTheme.colorScheme.surfaceContainer, CircleShape)
-                .border(androidx.compose.ui.unit.Dp.Hairline, if (checked) HubAccent else outline, CircleShape)
+                .background(if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer, CircleShape)
+                .border(androidx.compose.ui.unit.Dp.Hairline, if (checked) MaterialTheme.colorScheme.primary else outline, CircleShape)
                 .padding(horizontal = 4.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(
                 Modifier.offset(x = dragFraction?.let { travel * it } ?: restingOffset)
                     .size(20.dp)
-                    .background(if (checked) Color.White else ink, CircleShape),
+                    .background(if (checked) MaterialTheme.colorScheme.onPrimary else ink, CircleShape),
             )
         }
     }
