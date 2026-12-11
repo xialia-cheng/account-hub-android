@@ -88,9 +88,10 @@ class CompactUiSmokeTest {
                     automation.awaitUi("复制令牌")
                     automation.awaitUi("本地自检")
                     val copy = automation.bounds("复制令牌", clickable = true)
-                    val check = automation.bounds("本地自检", clickable = true)
-                    assertTrue("Relay buttons should share available width", abs(copy.width() - check.width()) <= 1)
+                    val check = automation.bounds("展开本地自检")
                     assertTrue("Relay actions must not overlap", !Rect.intersects(copy, check))
+                    automation.tapUi("展开本地自检")
+                    automation.awaitUi("运行自检")
                     automation.tapUi("设置")
                     automation.tapUi("展开字号")
                     automation.awaitUi("账号预览 · IMAP 已配置")
@@ -186,6 +187,44 @@ class CompactUiSmokeTest {
         checkInboxLayout(checkGeometry = false, captureComparison = true)
     }
 
+    @Test
+    fun captureMainPagesForComparison() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as AccountHubApplication
+        val automation = instrumentation.uiAutomation
+        val previous = runBlocking { app.preferences.values.first() }
+        val fixture = Account(
+            id = "layout-screenshot-mailbox",
+            presetId = "gmail",
+            title = "layout-fixture@example.test",
+            category = Category.EMAIL,
+            authType = AuthType.IMAP_APP_PASSWORD,
+        )
+        try {
+            runBlocking {
+                app.repository.save(fixture)
+                app.preferences.setTheme(ThemePreference.LIGHT)
+                app.preferences.setFontScale(FontScale.DEFAULT)
+            }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                automation.awaitUi("layout-fixture@example.test")
+                automation.captureFixture(app, "accounts-default.png")
+                automation.tapUi("反代网关")
+                automation.awaitUi("复制本地接口地址")
+                automation.captureFixture(app, "relay-default.png")
+                automation.tapUi("设置")
+                automation.awaitUi("展开主题")
+                automation.captureFixture(app, "settings-default.png")
+            }
+        } finally {
+            runBlocking {
+                app.repository.delete(fixture.id)
+                app.preferences.setTheme(previous.theme)
+                app.preferences.setFontScale(previous.fontScale)
+            }
+        }
+    }
+
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     private fun checkInboxLayout(checkGeometry: Boolean, captureComparison: Boolean = false) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -204,6 +243,7 @@ class CompactUiSmokeTest {
         data class LayoutCase(val width: Int, val appFont: FontScale, val systemScale: Float)
         val fixture = mutableStateOf(LayoutCase(if (captureComparison) 360 else 390, FontScale.DEFAULT, 1f))
         val opened = mutableStateOf(false)
+        val useHtml = mutableStateOf(false)
         val longSubject = "系统安全通知，包含完整标题和多个收件人，供小屏布局核验。".repeat(4)
         val mail = MailDetail(
             uid = 1L,
@@ -225,7 +265,12 @@ class CompactUiSmokeTest {
                 activity.setContent {
                     val layout = fixture.value
                     val detail = if (opened.value) {
-                        MailDetailSheetState(emptyMailbox.id, headers.first(), loading = false, detail = mail)
+                        MailDetailSheetState(
+                            emptyMailbox.id,
+                            headers.first(),
+                            loading = false,
+                            detail = if (useHtml.value) mail.copy(htmlBody = "<p>深色邮件阅读场景</p>") else mail,
+                        )
                     } else {
                         null
                     }
@@ -235,7 +280,9 @@ class CompactUiSmokeTest {
                         AccountHubTheme(theme, layout.appFont) {
                             Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.TopCenter) {
                                 Column(
-                                    Modifier.width(layout.width.dp).semantics { testTagsAsResourceId = true },
+                                    Modifier.width(layout.width.dp)
+                                        .testTag("fixture-$layout")
+                                        .semantics { testTagsAsResourceId = true },
                                 ) {
                                     if (checkGeometry) {
                                         HubDisclosureRow("主题", "跟随系统", expanded = false, onToggle = {})
@@ -290,22 +337,31 @@ class CompactUiSmokeTest {
             for (layout in layouts) {
                 scenario.onActivity { fixture.value = layout }
                 instrumentation.waitForIdleSync()
-                val themeRow = automation.bounds("展开主题")
-                val fontRow = automation.bounds("展开字号")
-                val themeValue = automation.bounds("跟随系统")
-                val fontValue = automation.bounds("小")
-                val longLabel = automation.bounds("本地网关配置详细说明与故障排查")
-                val longValue = automation.bounds("第三方应用服务地址及客户端设置")
-                val count = automation.bounds("已加载 8 封")
-                val unread = automation.bounds("未读 4", clickable = true)
-                val menu = automation.bounds("邮箱操作", clickable = true)
-                val search = automation.bounds("搜索邮件", clickable = true)
-                val time = automation.bounds("mail-time:1")
+                val bounds = automation.snapshotBounds(
+                    "fixture-$layout",
+                    "展开主题", "展开字号", "跟随系统", "小",
+                    "disclosure-label:本地网关配置详细说明与故障排查", "disclosure-value:本地网关配置详细说明与故障排查",
+                    "已加载 8 封", "未读 4", "邮箱操作", "搜索邮件", "mail-time:1",
+                )
+                val themeRow = bounds.getValue("展开主题")
+                val fontRow = bounds.getValue("展开字号")
+                val themeValue = bounds.getValue("跟随系统")
+                val fontValue = bounds.getValue("小")
+                val longLabel = bounds.getValue("disclosure-label:本地网关配置详细说明与故障排查")
+                val longValue = bounds.getValue("disclosure-value:本地网关配置详细说明与故障排查")
+                val count = bounds.getValue("已加载 8 封")
+                val unread = bounds.getValue("未读 4")
+                val menu = bounds.getValue("邮箱操作")
+                val search = bounds.getValue("搜索邮件")
+                val time = bounds.getValue("mail-time:1")
+                if (Rect.intersects(longLabel, longValue)) {
+                    automation.captureFixture(app, "layout-failure.png")
+                    fail("Disclosure label/value overlap in $layout: $longLabel and $longValue")
+                }
                 assertTrue("Touch target height in $layout", themeRow.height() >= (48 * density).roundToInt() - 1)
                 assertTrue("Right aligned disclosure rows in $layout", abs(themeRow.right - fontRow.right) <= 1)
                 assertTrue("Right aligned disclosure values in $layout", abs(themeValue.right - fontValue.right) <= 1)
                 assertTrue("Disclosure reserves its chevron in $layout", themeRow.right > themeValue.right)
-                assertTrue("Disclosure label/value overlap in $layout", !Rect.intersects(longLabel, longValue))
                 assertTrue("Inbox row/actions overlap in $layout", !Rect.intersects(count, search) && !Rect.intersects(unread, search))
                 assertTrue("Inbox actions must stay ordered in $layout", search.right <= menu.left)
                 assertTrue("Inbox time must stay visible in $layout", time.width() > 0 && time.right <= themeRow.right)
@@ -325,6 +381,9 @@ class CompactUiSmokeTest {
             val reply = automation.bounds("回复", clickable = true)
             assertTrue("Reply must remain below the reading area", reply.top >= expanded.bottom)
             automation.captureFixture(app, "mail-detail-large-2x.png")
+            scenario.onActivity { useHtml.value = true }
+            automation.awaitUi("深色邮件阅读场景")
+            automation.captureFixture(app, "mail-detail-html-dark.png")
         }
     }
 
@@ -335,6 +394,27 @@ class CompactUiSmokeTest {
             image.outputStream().use { output -> input.copyTo(output) }
         }
         assertTrue("Empty screenshot: $name", image.length() > 32)
+    }
+
+    private fun UiAutomation.snapshotBounds(fixture: String, vararg keys: String): Map<String, Rect> {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        do {
+            val root = rootInActiveWindow
+            if (root != null && findUi(root, fixture, matchPart = false) { true }) {
+                val measured = mutableMapOf<String, Rect>()
+                for (key in keys) {
+                    findUi(root, key, matchPart = false) { node ->
+                        val rect = Rect()
+                        node.getBoundsInScreen(rect)
+                        if (!rect.isEmpty) measured[key] = rect
+                        !rect.isEmpty
+                    }
+                }
+                if (measured.size == keys.size) return measured
+            }
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("No complete geometry snapshot for $fixture")
     }
 
     private fun UiAutomation.bounds(label: String, clickable: Boolean = false, matchPart: Boolean = false): Rect {

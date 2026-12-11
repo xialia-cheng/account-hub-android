@@ -30,6 +30,23 @@ class RelayIntegrationTest {
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).callTimeout(8, TimeUnit.SECONDS).build()
 
     @Test
+    fun occupiedPortReturnsAnErrorAndAllowsRebinding() = runBlocking {
+        val relay = RelayServer(TestRepository(emptyList()), client)
+        val loopback = java.net.InetAddress.getByName("127.0.0.1")
+        val port = java.net.ServerSocket(0, 1, loopback).use { occupied ->
+            val outcome = com.accounthub.app.util.runSuspendCatching { relay.start(occupied.localPort, token) }
+            assertTrue(outcome.isFailure)
+            assertEquals(null, relay.runningPort)
+            occupied.localPort
+        }
+        try {
+            assertEquals(port, relay.start(port, token))
+        } finally {
+            relay.stop()
+        }
+    }
+
+    @Test
     fun modelListUsesDiscoveredIdsAndRespectsPoolAndExplicitAliases() = runBlocking {
         val discovered = upstream("discovered", 1).copy(modelAliases = emptyMap())
         val aliased = upstream("aliased", 2).copy(poolIds = setOf("other"))

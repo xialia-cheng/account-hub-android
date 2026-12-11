@@ -223,6 +223,7 @@ fun ProviderIconBadge(
                         bitmap = bitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
+                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.colorScheme.onSurface),
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -232,6 +233,7 @@ fun ProviderIconBadge(
                     painter = painterResource(asset.resId),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
+                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.colorScheme.onSurface),
                     modifier = Modifier.fillMaxSize(),
                 )
             }

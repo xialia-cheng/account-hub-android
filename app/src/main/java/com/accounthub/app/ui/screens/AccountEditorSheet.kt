@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -315,6 +317,10 @@ fun AccountEditorSheet(
     val isPresetPicker = !isEditing && selectedPreset == null
     val density = LocalHubDensity.current
     val formScroll = rememberScrollState()
+    var identityError by remember(editingAccount?.id, selectedPreset?.id) { mutableStateOf<String?>(null) }
+    var addressError by remember(editingAccount?.id, selectedPreset?.id) { mutableStateOf<String?>(null) }
+    val identityField = remember { BringIntoViewRequester() }
+    val addressField = remember { BringIntoViewRequester() }
 
     ModalBottomSheet(
         onDismissRequest = ::dismissAndCleanup,
@@ -493,7 +499,14 @@ fun AccountEditorSheet(
                     // 1. Primary Identity Field (for Email, doubles as IMAP username automatically!)
                     OutlinedTextField(
                         value = title,
-                        onValueChange = { title = it },
+                        onValueChange = {
+                            title = it
+                            identityError = null
+                        },
+                        isError = identityError != null,
+                        supportingText = identityError?.let { message ->
+                            { CopyableAccountText("账号填写提示", message, onCopyText) }
+                        },
                         trailingIcon = { CopyAccountValue("账号名称 / 邮箱", title, onCopyText) },
                         label = {
                             Text(
@@ -515,7 +528,7 @@ fun AccountEditorSheet(
                             )
                         },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(identityField),
                     )
 
                     // 2. Plan Tier (only for presets with tiers or non-email web memberships)
@@ -817,11 +830,18 @@ fun AccountEditorSheet(
                                 if (needsCustomBaseUrl) {
                                     OutlinedTextField(
                                         value = baseUrl,
-                                        onValueChange = { baseUrl = it },
+                                        onValueChange = {
+                                            baseUrl = it
+                                            addressError = null
+                                        },
+                                        isError = addressError != null,
+                                        supportingText = addressError?.let { message ->
+                                            { CopyableAccountText("地址填写提示", message, onCopyText) }
+                                        },
                                         label = { Text("API Base URL (HTTPS) *", maxLines = 1) },
                                         placeholder = { Text("https://api.example.com/v1", maxLines = 1) },
                                         singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(addressField),
                                     )
                                 }
                                 var showApiKey by remember { mutableStateOf(false) }
@@ -1191,6 +1211,11 @@ fun AccountEditorSheet(
                         }
                     }
                 }
+                androidx.compose.runtime.LaunchedEffect(identityError, addressError) {
+                    if (identityError != null) {
+                        identityField.bringIntoView()
+                    } else if (addressError != null) addressField.bringIntoView()
+                }
                 androidx.compose.runtime.LaunchedEffect(validationError) {
                     if (validationError != null) formScroll.scrollTo(formScroll.maxValue)
                 }
@@ -1216,12 +1241,12 @@ fun AccountEditorSheet(
                                 // 通道账号名字可以留空：默认用通道名，省掉一个必填项。
                                 val resolvedTitle = trimmedTitle.ifBlank { channel?.displayName.orEmpty() }
                                 if (resolvedTitle.isEmpty()) {
-                                    validationError = if (activeCategory == Category.EMAIL) "请填写邮箱地址" else "请填写账号名称或邮箱"
+                                    identityError = if (activeCategory == Category.EMAIL) "请填写邮箱地址" else "请填写账号名称或邮箱"
                                     return@Button
                                 }
                                 val trimmedBaseUrl = baseUrl.trim()
                                 if (needsCustomBaseUrl && trimmedBaseUrl.isEmpty()) {
-                                    validationError = "请填写 HTTPS API Base URL"
+                                    addressError = "请填写 HTTPS API Base URL"
                                     return@Button
                                 }
                                 if (trimmedBaseUrl.isNotEmpty()) {
@@ -1229,7 +1254,8 @@ fun AccountEditorSheet(
                                     if (parsed == null || !parsed.isHttps || parsed.username.isNotEmpty() ||
                                         parsed.password.isNotEmpty() || parsed.query != null || parsed.fragment != null
                                     ) {
-                                        validationError = "API Base URL 必须为合法的 HTTPS 地址，且不能包含查询参数或锚点"
+                                        val message = "API Base URL 必须为合法的 HTTPS 地址，且不能包含查询参数或锚点"
+                                        if (needsCustomBaseUrl) addressError = message else validationError = message
                                         return@Button
                                     }
                                 }

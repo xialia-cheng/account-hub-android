@@ -124,7 +124,7 @@ fun SettingsScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize().imePadding(),
         contentPadding = PaddingValues(start = density.pagePadding, end = density.pagePadding, top = 4.dp, bottom = density.pagePadding),
-        verticalArrangement = Arrangement.spacedBy(density.cardSpacing),
+        verticalArrangement = Arrangement.spacedBy(density.sectionSpacing),
     ) {
         item(key = "appearance") {
             SettingsPanel("外观") {
@@ -145,7 +145,7 @@ fun SettingsScreen(
                         )
                     }
                 }
-                HorizontalDivider()
+                HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
                 HubDisclosureRow("字号", fontScale.displayLabel(), fontsOpen) { fontsOpen = !fontsOpen }
                 if (fontsOpen) {
                     HubSegmentedControl(
@@ -170,7 +170,7 @@ fun SettingsScreen(
                                 Text("账号预览 · IMAP 已配置", style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                        HorizontalDivider()
+                        HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
                         Text("收件箱预览", style = MaterialTheme.typography.titleSmall)
                         Text("发件人 · 10:24", style = MaterialTheme.typography.bodySmall.tabularNumbers)
                     }
@@ -205,7 +205,7 @@ fun SettingsScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("教程与排错")
                 }
-                HorizontalDivider()
+                HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
                 HubDisclosureRow("关于账号中枢", "v${BuildConfig.VERSION_NAME}", aboutOpen) { aboutOpen = !aboutOpen }
                 if (aboutOpen) {
                     Text("构建 ${BuildConfig.VERSION_CODE}", style = MaterialTheme.typography.bodySmall.tabularNumbers)
@@ -222,13 +222,7 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsPanel(title: String, content: @Composable () -> Unit) {
-    val density = LocalHubDensity.current
-    Column(
-        modifier = Modifier.fillMaxWidth()
-            .hubContainer(shape = HubShapes.standaloneCard)
-            .padding(density.cardPadding),
-        verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         content()
     }

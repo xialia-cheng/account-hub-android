@@ -31,8 +31,11 @@ import io.ktor.server.routing.routing
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +44,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -61,6 +65,8 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlin.coroutines.coroutineContext
 
 class RelayServer(
@@ -83,6 +89,7 @@ class RelayServer(
     private val refreshLocks = ConcurrentHashMap<String, Mutex>()
     private val discoveredModels = ConcurrentHashMap<String, List<String>>()
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+    private var serverScope: CoroutineScope? = null
     private val _runningPort = MutableStateFlow<Int?>(null)
     val runningPortFlow: StateFlow<Int?> = _runningPort
 
@@ -116,7 +123,13 @@ class RelayServer(
             check(port == currentPort) { "Relay already started on a different port" }
             return@withLock currentPort
         }
-        val engine = embeddedServer(CIO, host = "127.0.0.1", port = port) {
+        // CIO reports startup failure to the caller and rethrows it from its own launch coroutine.
+        val engineScope = CoroutineScope(
+            CoroutineExceptionHandler { _, failure ->
+                Logger.getLogger(RelayServer::class.java.name).log(Level.WARNING, "Local gateway engine stopped", failure)
+            },
+        )
+        val engine = engineScope.embeddedServer(CIO, host = "127.0.0.1", port = port) {
             routing {
                 get("/health") { call.respondText("ok") }
                 get("/v1/models") {
@@ -139,23 +152,41 @@ class RelayServer(
             }
         }
         try {
-            withContext(Dispatchers.IO) { engine.start(wait = false) }
-            val activePort = engine.engine.resolvedConnectors().firstOrNull()?.port
-                ?: error("Relay server failed to bind a local connector")
+            val activePort = withTimeoutOrNull(4_000) {
+                engine.startSuspend(wait = false)
+                engine.engine.resolvedConnectors().firstOrNull()?.port
+            } ?: throw IOException("Local gateway did not bind its port")
             server = engine
+            serverScope = engineScope
             _runningPort.value = activePort
             activePort
         } catch (error: Exception) {
-            withContext(NonCancellable + Dispatchers.IO) { engine.stop(0, 1000) }
+            withContext(NonCancellable + Dispatchers.IO) {
+                engineScope.cancel()
+                try {
+                    withTimeoutOrNull(2_000) { engine.stopSuspend(0, 1000) }
+                } catch (cleanup: Exception) {
+                    if (cleanup !== error) error.addSuppressed(cleanup)
+                }
+            }
+            coroutineContext.ensureActive()
+            if (error is CancellationException) {
+                throw IOException("Local gateway could not start", error)
+            }
             throw error
         }
     }
 
     suspend fun stop() = lifecycle.withLock {
         val engine = server ?: return@withLock
-        withContext(NonCancellable + Dispatchers.IO) { engine.stop(100, 2000) }
-        server = null
-        _runningPort.value = null
+        try {
+            withContext(NonCancellable + Dispatchers.IO) { engine.stopSuspend(100, 2000) }
+        } finally {
+            serverScope?.cancel()
+            serverScope = null
+            server = null
+            _runningPort.value = null
+        }
     }
 
     private suspend fun ApplicationCall.authorize(token: String): Boolean {

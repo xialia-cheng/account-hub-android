@@ -4,6 +4,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,7 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,7 +80,6 @@ import com.accounthub.app.domain.model.RelayRoute
 import com.accounthub.app.ui.AccountHubUiState
 import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.HubMotion
-import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.ProviderIconBadge
 import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.fitsAlongside
@@ -87,7 +87,6 @@ import com.accounthub.app.ui.components.formatBalance
 import com.accounthub.app.ui.components.formatQuotaMetric
 import com.accounthub.app.ui.components.formatResetTime
 import com.accounthub.app.ui.components.horizontalFadingEdge
-import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.components.rememberHubHaptics
 import com.accounthub.app.ui.theme.LocalHubDensity
@@ -157,6 +156,11 @@ fun AccountsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(if (isSegmentedGroups) 3.dp else density.cardSpacing),
     ) {
+        if (state.allAccounts.isNotEmpty()) {
+            item(key = "add_account") {
+                AddAccountButton(onAddAccount)
+            }
+        }
         item(key = "category_filters", contentType = "filter_row") {
             val categoryScroll = rememberScrollState()
             Row(
@@ -247,9 +251,6 @@ fun AccountsScreen(
                         }
                     }
                 }
-                if (state.allAccounts.isNotEmpty()) {
-                    IconButton(onClick = onAddAccount) { Icon(Icons.Rounded.Add, contentDescription = "添加账号") }
-                }
             }
         }
 
@@ -296,12 +297,7 @@ fun AccountsScreen(
                     items = accounts,
                     key = { _, item -> item.id },
                     contentType = { _, _ -> "account_card" },
-                ) { index, account ->
-                    val cardShape = if (isSegmentedGroups) {
-                        HubShapes.staticByIndex(index = index, size = accounts.size)
-                    } else {
-                        HubShapes.standaloneCard
-                    }
+                ) { _, account ->
                     AccountCard(
                         account = account,
                         preset = presetsById[account.presetId],
@@ -312,7 +308,6 @@ fun AccountsScreen(
                         nowMs = state.clockNowMs,
                         isProbing = account.id in state.probingAccountIds,
                         discoverOnRetry = state.lastProbeDiscoverModels[account.id] == true,
-                        cardShape = cardShape,
                         onEdit = { onEditAccount(account) },
                         onDelete = {
                             haptics.heavy()
@@ -379,7 +374,6 @@ private fun AccountCard(
     nowMs: Long,
     isProbing: Boolean,
     discoverOnRetry: Boolean,
-    cardShape: Shape,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onProbe: (Boolean) -> Unit,
@@ -480,10 +474,10 @@ private fun AccountCard(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec())
-            .hubContainer(shape = cardShape)
-            .padding(density.cardPadding),
+            .padding(vertical = density.rowSpacing),
         verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
     ) {
+        HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -918,7 +912,6 @@ private fun EmptyAccountsState(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 24.dp)
-            .hubContainer(shape = RoundedCornerShape(28.dp))
             .padding(horizontal = 24.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -957,20 +950,39 @@ private fun EmptyAccountsState(
                 Text("重置筛选")
             }
         } else {
-            Button(
-                onClick = onAddAccount,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("添加首个账号")
-            }
+            AddAccountButton(onAddAccount)
             TextButton(
                 onClick = onOpenImportGuide,
                 modifier = Modifier.heightIn(min = 44.dp),
             ) {
                 Text("查看教程与错误提示")
             }
+        }
+    }
+}
+
+@Composable
+private fun AddAccountButton(onClick: () -> Unit) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val offset by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (pressed) 1.dp else 0.dp,
+        animationSpec = androidx.compose.animation.core.tween(160, easing = HubMotion.FancyTransitionEasing),
+        label = "addAccountPress",
+    )
+    Button(
+        onClick = onClick,
+        interactionSource = interaction,
+        modifier = Modifier.heightIn(min = 48.dp),
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = com.accounthub.app.ui.theme.HubAccent,
+            contentColor = androidx.compose.ui.graphics.Color.White,
+        ),
+    ) {
+        Row(Modifier.offset(y = offset), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Add, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("添加账号")
         }
     }
 }

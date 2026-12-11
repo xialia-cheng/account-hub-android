@@ -5,23 +5,32 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -29,8 +38,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.SaveAlt
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,11 +61,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.accounthub.app.domain.export.ConfigExporter
@@ -65,10 +80,12 @@ import com.accounthub.app.domain.export.ExportTarget
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.ui.AccountHubUiState
+import com.accounthub.app.ui.RelayProgress
 import com.accounthub.app.ui.RelaySelfTestResult
 import com.accounthub.app.ui.components.AdaptivePair
 import com.accounthub.app.ui.components.ExpressiveChip
 import com.accounthub.app.ui.components.HubDisclosureRow
+import com.accounthub.app.ui.components.HubMotion
 import com.accounthub.app.ui.components.HubShapes
 import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.formatLogTime
@@ -78,6 +95,7 @@ import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.components.inlineTextWidth
 import com.accounthub.app.ui.components.pathHint
 import com.accounthub.app.ui.components.rememberHubHaptics
+import com.accounthub.app.ui.theme.HubAccent
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
 import kotlinx.coroutines.delay
@@ -128,6 +146,7 @@ fun RelayScreen(
     val haptics = rememberHubHaptics()
     val runningPort = state.runningRelayPort
     val isRunning = runningPort != null
+    val busy = state.relayProgress != null
     var portText by rememberSaveable(runningPort, state.savedRelayPort) {
         mutableStateOf((runningPort ?: state.savedRelayPort).toString())
     }
@@ -135,22 +154,27 @@ fun RelayScreen(
     var showConnectionOptions by rememberSaveable { mutableStateOf(false) }
     var showPool by rememberSaveable { mutableStateOf(false) }
     var showExport by rememberSaveable { mutableStateOf(false) }
+    var showLogs by rememberSaveable { mutableStateOf(false) }
+    var showHealth by rememberSaveable { mutableStateOf(false) }
     var testingHealth by remember { mutableStateOf(false) }
     var selfTestResult by rememberSaveable(runningPort, state.savedRelayPort, stateSaver = RelaySelfTestSaver) {
         mutableStateOf<RelaySelfTestResult?>(null)
     }
 
+    var notificationDenied by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> }
+    ) { granted -> notificationDenied = !granted }
 
     fun toggleWithPermission(active: Boolean, port: Int) {
+        if (busy) return
         haptics.click()
         if (active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
+            if (granted) notificationDenied = false
             if (!granted) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -204,8 +228,7 @@ fun RelayScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hubContainer(shape = HubShapes.standaloneCard)
-                    .padding(density.cardPadding),
+                    .padding(vertical = density.rowSpacing),
                 verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
             ) {
                 Row(
@@ -214,30 +237,19 @@ fun RelayScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        FlowRow(
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text("Pocket Relay 本地网关", style = MaterialTheme.typography.titleMedium)
-                            Surface(
-                                color = if (isRunning) {
-                                    MaterialTheme.colorScheme.tertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                            if (isRunning && !busy) Box(Modifier.size(8.dp).background(HubAccent, CircleShape))
+                            Text(
+                                text = when (state.relayProgress) {
+                                    RelayProgress.STARTING -> "启动中"
+                                    RelayProgress.STOPPING -> "停止中"
+                                    null -> if (isRunning) "运行中" else "已停止"
                                 },
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Text(
-                                    text = if (isRunning) "运行中 :$runningPort · 前台保活" else "已停止",
-                                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                                    color = if (isRunning) {
-                                        MaterialTheme.colorScheme.onTertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                )
-                            }
+                                style = MaterialTheme.typography.headlineSmall,
+                            )
                         }
                         Text(
                             text = "已接入 ${relayAccounts.size} 个账号",
@@ -245,8 +257,8 @@ fun RelayScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(
-                        modifier = Modifier.heightIn(min = 48.dp),
+                    RelaySwitch(
+                        enabled = !busy,
                         checked = isRunning,
                         onCheckedChange = { active ->
                             val port = portText.toIntOrNull()?.takeIf { it in 1024..65535 }
@@ -259,7 +271,14 @@ fun RelayScreen(
                     )
                 }
 
-                state.relayForegroundWarning?.let { warning ->
+                state.relayError?.let { error ->
+                    Text(error, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { onCopyText("本地网关错误", error, false) }) { Text("复制错误") }
+                }
+
+                val notificationWarning = "通知权限未开启，系统可能限制应用在后台持续运行。"
+                val warningMessage = state.relayForegroundWarning ?: notificationWarning.takeIf { isRunning && notificationDenied }
+                warningMessage?.let { warning ->
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(12.dp),
@@ -287,101 +306,22 @@ fun RelayScreen(
                     }
                 }
 
-                AdaptivePair(
-                    minimumCellWidth = inlineTextWidth("复制令牌", MaterialTheme.typography.labelLarge).coerceAtLeast(
-                        inlineTextWidth("本地自检", MaterialTheme.typography.labelLarge),
-                    ) + 48.dp,
-                    first = { cell ->
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    com.accounthub.app.util.runSuspendCatching { onReadRelayToken() }
-                                        .onSuccess { token -> onCopyText("POCKET_RELAY_TOKEN", token, true) }
-                                        .onFailure { err ->
-                                            onNotify("读取本地网关令牌失败：${err.message ?: "Keystore 异常"}")
-                                        }
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            com.accounthub.app.util.runSuspendCatching { onReadRelayToken() }
+                                .onSuccess { token -> onCopyText("POCKET_RELAY_TOKEN", token, true) }
+                                .onFailure { err ->
+                                    onNotify("读取本地网关令牌失败：${err.message ?: "Keystore 异常"}")
                                 }
-                            },
-                            contentPadding = compactButtonPadding,
-                            modifier = cell.heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("复制令牌")
                         }
                     },
-                    second = { cell ->
-                        FilledTonalButton(
-                            onClick = {
-                                haptics.click()
-                                scope.launch {
-                                    testingHealth = true
-                                    try {
-                                        val result = onCheckHealth(runningPort ?: state.savedRelayPort)
-                                        selfTestResult = result
-                                        if (result.healthOk && result.modelsOk) haptics.confirm()
-                                    } finally {
-                                        testingHealth = false
-                                    }
-                                }
-                            },
-                            enabled = !testingHealth,
-                            contentPadding = compactButtonPadding,
-                            modifier = cell.heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (testingHealth) "自检中…" else "本地自检",
-                            )
-                        }
-                    },
-                )
-
-                selfTestResult?.let { result ->
-                    val allOk = result.healthOk && result.modelsOk
-                    Surface(
-                        color = if (allOk) {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.errorContainer
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = if (allOk) "自检通过 · ${result.modelCount} 个模型" else "自检异常",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (allOk) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                },
-                            )
-                            Text(
-                                text = "/health: HTTP ${result.healthCode} · /v1/models: HTTP ${result.modelsCode}",
-                                style = MaterialTheme.typography.labelSmall.tabularNumbers,
-                                color = if (allOk) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                },
-                            )
-                            Text(
-                                text = result.detail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (allOk) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                },
-                            )
-                        }
-                    }
+                    contentPadding = compactButtonPadding,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("复制令牌")
                 }
             }
         }
@@ -402,10 +342,84 @@ fun RelayScreen(
             val targetScroll = rememberScrollState()
             Column(
                 modifier = Modifier.fillMaxWidth()
-                    .hubContainer(shape = HubShapes.standaloneCard)
-                    .padding(horizontal = density.cardPadding),
+                    .padding(vertical = density.rowSpacing),
                 verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
             ) {
+                HubDisclosureRow("本地自检", selfTestResult?.let { if (it.healthOk && it.modelsOk) "通过" else "异常" }, showHealth) {
+                    showHealth = !showHealth
+                }
+                if (showHealth) {
+                    selfTestResult?.let { result ->
+                        val allOk = result.healthOk && result.modelsOk
+                        Surface(
+                            color = if (allOk) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = if (allOk) "自检通过 · ${result.modelCount} 个模型" else "自检异常",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (allOk) {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
+                                )
+                                Text(
+                                    text = "/health: HTTP ${result.healthCode} · /v1/models: HTTP ${result.modelsCode}",
+                                    style = MaterialTheme.typography.labelSmall.tabularNumbers,
+                                    color = if (allOk) {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
+                                )
+                                Text(
+                                    text = result.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (allOk) {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            haptics.click()
+                            scope.launch {
+                                testingHealth = true
+                                try {
+                                    val result = onCheckHealth(runningPort ?: state.savedRelayPort)
+                                    selfTestResult = result
+                                    if (result.healthOk && result.modelsOk) haptics.confirm()
+                                } finally {
+                                    testingHealth = false
+                                }
+                            }
+                        },
+                        enabled = !testingHealth,
+                        contentPadding = compactButtonPadding,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (testingHealth) "自检中…" else "运行自检",
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
                 HubDisclosureRow("端口与接口", null, showConnectionOptions) { showConnectionOptions = !showConnectionOptions }
                 if (showConnectionOptions) {
                     val editedPort = portText.toIntOrNull()?.takeIf { it in 1024..65535 }
@@ -421,7 +435,7 @@ fun RelayScreen(
                     )
                     FilledTonalButton(
                         onClick = { editedPort?.let { toggleWithPermission(true, it) } },
-                        enabled = editedPort != null,
+                        enabled = editedPort != null && !busy,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text(if (isRunning) "应用端口" else "应用端口并启动") }
                     Text(
@@ -429,7 +443,7 @@ fun RelayScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                HorizontalDivider()
+                HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
                 val poolValue = "${relayAccounts.size} 个账号" + if (hasAnyCooldown) " · 有账号冷却" else ""
                 HubDisclosureRow("反代账号池", poolValue, showPool) { showPool = !showPool }
                 if (showPool) {
@@ -509,7 +523,7 @@ fun RelayScreen(
                         }
                     }
                 }
-                HorizontalDivider()
+                HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
                 HubDisclosureRow("第三方应用配置导出", null, showExport) { showExport = !showExport }
                 if (showExport) {
                     Text(
@@ -616,28 +630,11 @@ fun RelayScreen(
         }
 
         item(key = "relay_logs_header", contentType = "section_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("最近转发日志（仅元数据）", style = MaterialTheme.typography.titleSmall)
-                }
-                Text(
-                    text = "${logs.size} 条",
-                    style = MaterialTheme.typography.labelMedium.tabularNumbers,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
+            HubDisclosureRow("最近转发日志", "${logs.size} 条", showLogs) { showLogs = !showLogs }
         }
 
+        if (!showLogs) return@LazyColumn
         if (logs.isEmpty()) {
             item(key = "relay_logs_empty", contentType = "empty_card") {
                 Text(
@@ -683,7 +680,7 @@ private fun RelayLogCard(log: RelayLog, shape: Shape) {
             onToggle = { expanded = !expanded },
         )
         if (expanded) {
-            HorizontalDivider()
+            HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
             Column(
                 modifier = Modifier.padding(vertical = density.rowSpacing),
                 verticalArrangement = Arrangement.spacedBy(density.rowSpacing),
@@ -696,6 +693,59 @@ private fun RelayLogCard(log: RelayLog, shape: Shape) {
                 Text("请求别名 ${log.requestedAlias.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
                 Text("输入 ${log.promptTokens} · 输出 ${log.completionTokens} Token", style = MaterialTheme.typography.bodySmall.tabularNumbers)
             }
+        }
+    }
+}
+
+@Composable
+private fun RelaySwitch(checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val travel = 20.dp
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
+    val currentChange by androidx.compose.runtime.rememberUpdatedState(onCheckedChange)
+    var dragFraction by remember(checked, enabled) { mutableStateOf<Float?>(null) }
+    val restingOffset by animateDpAsState(
+        targetValue = dragFraction?.let { travel * it } ?: if (checked) travel else 0.dp,
+        animationSpec = if (dragFraction == null) tween(160, easing = HubMotion.FancyTransitionEasing) else snap(),
+        label = "relayThumb",
+    )
+    val outline = MaterialTheme.colorScheme.outline
+    val ink = MaterialTheme.colorScheme.onSurface
+    Box(
+        modifier = Modifier
+            .size(width = 52.dp, height = 48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .semantics { contentDescription = "本地网关" }
+            .pointerInput(checked, enabled, direction) {
+                if (!enabled) return@pointerInput
+                val travelPx = travel.toPx()
+                detectHorizontalDragGestures(
+                    onDragStart = { dragFraction = if (checked) 1f else 0f },
+                    onDragCancel = { dragFraction = null },
+                    onDragEnd = {
+                        val target = (dragFraction ?: if (checked) 1f else 0f) >= 0.5f
+                        dragFraction = null
+                        if (target != checked) currentChange(target)
+                    },
+                ) { change, delta ->
+                    change.consume()
+                    dragFraction = ((dragFraction ?: 0f) + delta * direction / travelPx).coerceIn(0f, 1f)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 48.dp, height = 28.dp)
+                .background(if (checked) HubAccent else MaterialTheme.colorScheme.surfaceContainer, CircleShape)
+                .border(androidx.compose.ui.unit.Dp.Hairline, if (checked) HubAccent else outline, CircleShape)
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                Modifier.offset(x = dragFraction?.let { travel * it } ?: restingOffset)
+                    .size(20.dp)
+                    .background(if (checked) Color.White else ink, CircleShape),
+            )
         }
     }
 }

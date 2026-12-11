@@ -1,7 +1,9 @@
 package com.accounthub.app.ui
 
 import android.content.Intent
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -33,6 +35,7 @@ import com.accounthub.app.domain.model.GroupBy
 import com.accounthub.app.domain.model.QuotaWindow
 import com.accounthub.app.domain.model.RelayLog
 import com.accounthub.app.gateway.RelayForegroundService
+import com.accounthub.app.ui.components.HubDestination
 import com.accounthub.app.util.awaitResponse
 import com.accounthub.app.util.runSuspendCatching
 import kotlinx.coroutines.CancellationException
@@ -49,6 +52,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -103,6 +107,10 @@ data class MailDetailSheetState(
     val error: String? = null,
 )
 
+enum class RelayProgress { STARTING, STOPPING }
+
+internal data class HubNavigation(val destination: HubDestination, val mailboxId: String?)
+
 @androidx.compose.runtime.Immutable
 data class AccountHubUiState(
     val accounts: List<Account> = emptyList(),
@@ -125,6 +133,8 @@ data class AccountHubUiState(
     val probeErrors: Map<String, String> = emptyMap(),
     val runningRelayPort: Int? = null,
     val savedRelayPort: Int = 18765,
+    val relayProgress: RelayProgress? = null,
+    val relayError: String? = null,
     val relayForegroundWarning: String? = null,
     val hasGithubUpdateToken: Boolean = false,
     val clockNowMs: Long = System.currentTimeMillis(),
@@ -135,8 +145,36 @@ data class AccountHubUiState(
     val message: String? = null,
 )
 
-class AccountHubViewModel internal constructor(private val app: AccountHubApplication) : ViewModel() {
+class AccountHubViewModel internal constructor(
+    private val app: AccountHubApplication,
+    private val savedState: SavedStateHandle,
+) : ViewModel() {
     private val selection = MutableStateFlow(AccountHubUiState())
+    private val _navigation = MutableStateFlow(
+        HubNavigation(
+            HubDestination.entries.firstOrNull { it.name == savedState.get<String>("destination") } ?: HubDestination.ACCOUNTS,
+            savedState.get<String>("mailbox"),
+        ),
+    )
+    internal val navigation: StateFlow<HubNavigation> = _navigation
+
+    internal fun navigate(destination: HubDestination, mailboxId: String? = _navigation.value.mailboxId) {
+        if (destination != HubDestination.INBOX || mailboxId != _navigation.value.mailboxId) closeMailDetail()
+        savedState["destination"] = destination.name
+        savedState["mailbox"] = mailboxId
+        _navigation.value = HubNavigation(destination, mailboxId)
+    }
+
+    internal fun restoreMailDetail(accountId: String, items: List<com.accounthub.app.domain.adapter.MailHeader>) {
+        if (_mailDetailState.value != null) return
+        val uid = savedState.get<Long>("mailUid") ?: return
+        if (savedState.get<String>("mailAccount") == accountId) {
+            items.firstOrNull { it.uid == uid }?.let { openMailDetail(accountId, it) } ?: closeMailDetail()
+        } else {
+            closeMailDetail()
+        }
+    }
+
     private val _updateState = MutableStateFlow<com.accounthub.app.update.UpdateState>(
         com.accounthub.app.update.UpdateState.Idle,
     )
@@ -697,6 +735,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         header: com.accounthub.app.domain.adapter.MailHeader,
         forceReload: Boolean = false,
     ) {
+        savedState["mailAccount"] = accountId
+        savedState["mailUid"] = header.uid
         mailDetailJob?.cancel()
         mailDetailJob = null
         val cached = if (forceReload) null else synchronized(mailDetailCacheLock) { mailDetailCache[accountId to header.uid] }
@@ -755,6 +795,8 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
     }
 
     fun closeMailDetail() {
+        savedState.remove<String>("mailAccount")
+        savedState.remove<Long>("mailUid")
         mailDetailJob?.cancel()
         mailDetailJob = null
         _mailDetailState.value = null
@@ -875,8 +917,25 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
         val accountTitle: String,
     )
 
-    fun setRelay(active: Boolean, port: Int = 18765) = operation("无法切换本地网关，请检查端口是否冲突") {
-        updateRelay(active, port)
+    fun setRelay(active: Boolean, port: Int = 18765) {
+        val progress = if (active) RelayProgress.STARTING else RelayProgress.STOPPING
+        val previous = selection.getAndUpdate { current ->
+            if (current.relayProgress == null) current.copy(relayProgress = progress, relayError = null) else current
+        }
+        if (previous.relayProgress != null) return
+        viewModelScope.launch {
+            try {
+                updateRelay(active, port)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val running = app.relay.runningPort
+                val result = if (running == null) "网关已停止" else "网关仍在端口 $running 运行"
+                selection.update { it.copy(relayError = "无法切换本地网关，请检查端口设置。$result。") }
+            } finally {
+                selection.update { it.copy(relayProgress = null) }
+            }
+        }
     }
 
     suspend fun relayToken(): String = app.preferences.relayToken()
@@ -966,11 +1025,16 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
             selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
             return@withLock
         }
+        val token = app.preferences.relayToken()
         if (oldPort != null) {
+            withContext(Dispatchers.IO) {
+                java.net.ServerSocket().use { socket ->
+                    socket.bind(java.net.InetSocketAddress("127.0.0.1", port))
+                }
+            }
             app.relay.stop()
             selection.update { it.copy(runningRelayPort = null, relayForegroundWarning = null) }
         }
-        val token = app.preferences.relayToken()
         try {
             val running = app.relay.start(port, token)
             app.preferences.setRelay(true, running)
@@ -1238,6 +1302,6 @@ class AccountHubViewModel internal constructor(private val app: AccountHubApplic
 
     companion object {
         internal fun factory(app: AccountHubApplication) =
-            viewModelFactory { initializer { AccountHubViewModel(app) } }
+            viewModelFactory { initializer { AccountHubViewModel(app, createSavedStateHandle()) } }
     }
 }
