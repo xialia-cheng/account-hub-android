@@ -36,6 +36,18 @@ const val GITHUB_RELEASES_API_URL =
 const val GITHUB_RELEASES_WEB_URL =
     "https://github.com/xialia-cheng/account-hub-android/releases"
 
+enum class UpdateDownloadSource {
+    DIRECT,
+    CN_PROXY,
+    CUSTOM,
+}
+
+val DEFAULT_CN_UPDATE_MIRRORS: List<String> = listOf(
+    "https://gh-proxy.com/",
+    "https://mirror.ghproxy.com/",
+    "https://ghproxy.net/",
+)
+
 private val VERSION_TAG_REGEX = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
 
 @Immutable
@@ -181,18 +193,39 @@ object AppUpdater {
         }
     }
 
+    fun buildMirroredDownloadUrl(originalUrl: String, mirrorPrefix: String): String {
+        val cleaned = mirrorPrefix.trim()
+        val parsed = cleaned.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("镜像地址格式无效，请填写完整的 https:// 地址")
+        require(parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty() && parsed.fragment == null) {
+            "镜像地址必须使用安全的 https:// 协议且不能包含认证信息"
+        }
+        val normalizedPrefix = if (cleaned.endsWith("/")) cleaned else "$cleaned/"
+        val trimmedOriginal = originalUrl.trim()
+        return if (trimmedOriginal.startsWith("https://github.com/", ignoreCase = true)) {
+            normalizedPrefix + trimmedOriginal
+        } else {
+            trimmedOriginal
+        }
+    }
+
     suspend fun downloadApk(
         context: Context,
         release: UpdateReleaseInfo,
         githubToken: String? = null,
+        downloadSource: UpdateDownloadSource = UpdateDownloadSource.DIRECT,
+        customMirror: String = "",
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val safeName = release.apkName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val targetFile = File(updatesDir, safeName)
         if (targetFile.isFile && release.apkSizeBytes > 0L && targetFile.length() == release.apkSizeBytes) {
-            onProgress(release.apkSizeBytes, release.apkSizeBytes)
-            return@withContext targetFile
+            if (verifyApkPackage(context, targetFile)) {
+                onProgress(release.apkSizeBytes, release.apkSizeBytes)
+                return@withContext targetFile
+            }
+            targetFile.delete()
         }
         updatesDir.listFiles()?.forEach { existing ->
             if (existing.name != safeName && !existing.name.endsWith(".part")) {
@@ -202,39 +235,72 @@ object AppUpdater {
 
         val partFile = File.createTempFile("$safeName.", ".part", updatesDir)
         val token = githubToken?.trim().orEmpty()
-        if (token.isNotEmpty()) {
+        if (token.isNotEmpty() && downloadSource == UpdateDownloadSource.DIRECT) {
             require(isValidHeaderSecret(token)) { "GitHub Token 包含非法字符或换行，请重新粘贴" }
         }
 
         try {
-            val apiHttpUrl = release.assetApiUrl.toHttpUrlOrNull()
-            val canUseAssetApi = token.isNotEmpty() &&
-                apiHttpUrl != null &&
-                apiHttpUrl.isHttps &&
-                apiHttpUrl.host.equals("api.github.com", ignoreCase = true)
+            when (downloadSource) {
+                UpdateDownloadSource.DIRECT -> {
+                    val apiHttpUrl = release.assetApiUrl.toHttpUrlOrNull()
+                    val canUseAssetApi = token.isNotEmpty() &&
+                        apiHttpUrl != null &&
+                        apiHttpUrl.isHttps &&
+                        apiHttpUrl.host.equals("api.github.com", ignoreCase = true)
 
-            if (canUseAssetApi) {
-                val authReq = Request.Builder()
-                    .url(apiHttpUrl!!)
-                    .header("Accept", "application/octet-stream")
-                    .header("Authorization", "Bearer $token")
-                    .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
-                    .build()
-                noRedirectClient.newCall(authReq).awaitResponse().use { resp ->
-                    when {
-                        resp.isRedirect -> {
-                            val location = resp.header("Location")?.takeIf { it.startsWith("https://") }
-                                ?: error("GitHub 未返回有效的签名下载地址")
-                            streamUrlToFile(location, release, partFile, onProgress)
+                    if (canUseAssetApi) {
+                        val authReq = Request.Builder()
+                            .url(apiHttpUrl!!)
+                            .header("Accept", "application/octet-stream")
+                            .header("Authorization", "Bearer $token")
+                            .header("User-Agent", "AccountHub-Android/${BuildConfig.VERSION_NAME}")
+                            .build()
+                        noRedirectClient.newCall(authReq).awaitResponse().use { resp ->
+                            when {
+                                resp.isRedirect -> {
+                                    val location = resp.header("Location")?.takeIf { it.startsWith("https://") }
+                                        ?: error("GitHub 未返回有效的签名下载地址")
+                                    streamUrlToFile(location, release, partFile, onProgress)
+                                }
+                                resp.isSuccessful -> {
+                                    streamResponseToFile(resp, release, partFile, onProgress)
+                                }
+                                else -> error("获取私有安装包下载地址失败（HTTP ${resp.code}）")
+                            }
                         }
-                        resp.isSuccessful -> {
-                            streamResponseToFile(resp, release, partFile, onProgress)
-                        }
-                        else -> error("获取私有安装包下载地址失败（HTTP ${resp.code}）")
+                    } else {
+                        streamUrlToFile(release.downloadUrl, release, partFile, onProgress)
                     }
                 }
-            } else {
-                streamUrlToFile(release.downloadUrl, release, partFile, onProgress)
+                UpdateDownloadSource.CN_PROXY -> {
+                    // 安全边界：绝不向任何第三方镜像转发 GitHub Token。
+                    val candidates = DEFAULT_CN_UPDATE_MIRRORS.map { prefix ->
+                        buildMirroredDownloadUrl(release.downloadUrl, prefix)
+                    } + release.downloadUrl
+                    var lastError: Exception? = null
+                    var succeeded = false
+                    for (candidateUrl in candidates) {
+                        coroutineContext.ensureActive()
+                        try {
+                            partFile.outputStream().use { }
+                            streamUrlToFile(candidateUrl, release, partFile, onProgress)
+                            succeeded = true
+                            break
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (err: Exception) {
+                            lastError = err
+                        }
+                    }
+                    if (!succeeded) {
+                        throw lastError ?: IllegalStateException("所有国内加速节点均下载失败")
+                    }
+                }
+                UpdateDownloadSource.CUSTOM -> {
+                    // 安全边界：绝不向自定义镜像转发 GitHub Token。
+                    val mirrorUrl = buildMirroredDownloadUrl(release.downloadUrl, customMirror)
+                    streamUrlToFile(mirrorUrl, release, partFile, onProgress)
+                }
             }
 
             if (release.apkSizeBytes > 0L && partFile.length() != release.apkSizeBytes) {
@@ -325,17 +391,47 @@ object AppUpdater {
     }
 
     private fun verifyApkPackage(context: Context, apkFile: File): Boolean = runCatching {
-        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.packageManager.getPackageArchiveInfo(
-                apkFile.absolutePath,
-                PackageManager.PackageInfoFlags.of(0),
-            )
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
         } else {
             @Suppress("DEPRECATION")
-            context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            PackageManager.GET_SIGNATURES
         }
-        info?.packageName == context.packageName
+        val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        }
+        if (archiveInfo?.packageName != context.packageName) return@runCatching false
+
+        val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, flags)
+        }
+        val installedDigests = extractCertSha256(installedInfo)
+        val archiveDigests = extractCertSha256(archiveInfo)
+        if (installedDigests.isEmpty() || archiveDigests.isEmpty()) return@runCatching false
+        installedDigests.any { it in archiveDigests }
     }.getOrDefault(false)
+
+    private fun extractCertSha256(info: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.let { signing ->
+                if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
 
     fun canRequestPackageInstalls(context: Context): Boolean =
         context.packageManager.canRequestPackageInstalls()

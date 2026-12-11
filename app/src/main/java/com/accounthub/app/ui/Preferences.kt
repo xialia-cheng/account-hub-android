@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.accounthub.app.data.local.CredentialCipher
 import com.accounthub.app.data.local.NoOpCredentialCipher
 import com.accounthub.app.domain.model.FontScale
+import com.accounthub.app.update.UpdateDownloadSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -25,6 +26,8 @@ data class HubPreferences(
     val relayEnabled: Boolean = false,
     val relayPort: Int = 18765,
     val hasGithubUpdateToken: Boolean = false,
+    val updateDownloadSource: UpdateDownloadSource = UpdateDownloadSource.DIRECT,
+    val customUpdateMirror: String = "",
 )
 
 private val Context.hubDataStore by preferencesDataStore(
@@ -43,6 +46,8 @@ internal class Preferences(
     private val port = intPreferencesKey("relay_port")
     private val token = stringPreferencesKey("relay_token")
     private val githubToken = stringPreferencesKey("github_update_token")
+    private val updateSource = stringPreferencesKey("update_download_source")
+    private val updateMirror = stringPreferencesKey("custom_update_mirror")
 
     val values: Flow<HubPreferences> = store.data.map { data ->
         HubPreferences(
@@ -51,6 +56,9 @@ internal class Preferences(
             relayEnabled = data[enabled] ?: false,
             relayPort = data[port] ?: 18765,
             hasGithubUpdateToken = !data[githubToken].isNullOrBlank(),
+            updateDownloadSource = UpdateDownloadSource.entries.firstOrNull { it.name == data[updateSource] }
+                ?: UpdateDownloadSource.DIRECT,
+            customUpdateMirror = data[updateMirror].orEmpty(),
         )
     }
 
@@ -66,6 +74,21 @@ internal class Preferences(
         store.edit {
             it[enabled] = active
             it[port] = localPort
+        }
+    }
+
+    suspend fun setUpdateDownloadSource(source: UpdateDownloadSource) {
+        store.edit { it[updateSource] = source.name }
+    }
+
+    suspend fun setCustomUpdateMirror(raw: String) {
+        val cleaned = raw.trim()
+        store.edit {
+            if (cleaned.isEmpty()) {
+                it.remove(updateMirror)
+            } else {
+                it[updateMirror] = cleaned
+            }
         }
     }
 

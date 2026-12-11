@@ -7,17 +7,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Error
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,13 +86,17 @@ fun ChannelSignInSection(
         // 分区域：只有分了国内 / 国际的通道才显示。
         if (channel.upstream.regionBases.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { onSetRegion(null) }, enabled = region == null) {
-                    Text("默认区", style = MaterialTheme.typography.labelMedium)
-                }
+                FilterChip(
+                    selected = region == null,
+                    onClick = { onSetRegion(null) },
+                    label = { Text("默认区") },
+                )
                 channel.upstream.regionBases.keys.forEach { key ->
-                    TextButton(onClick = { onSetRegion(key) }, enabled = region != key) {
-                        Text(regionLabel(key), style = MaterialTheme.typography.labelMedium)
-                    }
+                    FilterChip(
+                        selected = region == key,
+                        onClick = { onSetRegion(key) },
+                        label = { Text(regionLabel(key)) },
+                    )
                 }
             }
         }
@@ -134,7 +138,7 @@ fun ChannelSignInSection(
                     onClick = { onOpenUrl(step.authorizationUrl) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("打开授权页", modifier = Modifier.padding(start = 8.dp))
                 }
                 OutlinedTextField(
@@ -176,7 +180,7 @@ fun ChannelSignInSection(
                     onClick = { onOpenUrl(step.challenge.verificationUri) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("打开授权页", modifier = Modifier.padding(start = 8.dp))
                 }
                 OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
@@ -204,7 +208,7 @@ fun ChannelSignInSection(
                     onClick = { onOpenUrl(step.authorizationUrl) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("打开授权页", modifier = Modifier.padding(start = 8.dp))
                 }
                 OutlinedTextField(

@@ -57,6 +57,7 @@ internal fun brandAssetFor(presetId: String): BrandAsset = when (presetId) {
     "icloud" -> BrandAsset.Vector(R.drawable.ic_brand_icloud, "ic_brand_icloud")
     "yahoo" -> BrandAsset.Vector(R.drawable.ic_brand_yahoo, "ic_brand_yahoo")
     "proton" -> BrandAsset.Vector(R.drawable.ic_brand_proton, "ic_brand_proton")
+    "custom-mail" -> BrandAsset.Vector(R.drawable.ic_brand_custom, "ic_brand_custom")
 
     // AI Coding IDE & Agent
     "antigravity" -> BrandAsset.Png("antigravity-color.png")

@@ -62,6 +62,8 @@ class RelayServer(
     httpClient: OkHttpClient,
     private val scheduler: AccountScheduler = AccountScheduler(),
     private val translator: ProtocolTranslator = ProtocolTranslator(),
+    channelAuth: ChannelAuth? = null,
+    channelUpstream: ChannelUpstream? = null,
 ) {
     private val http = httpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -72,8 +74,8 @@ class RelayServer(
         .retryOnConnectionFailure(false)
         .build()
     private val lifecycle = Mutex()
-    private val channelAuth = ChannelAuth(http)
-    private val channelUpstream = ChannelUpstream(channelAuth)
+    private val channelAuth = channelAuth ?: ChannelAuth(http)
+    private val channelUpstream = channelUpstream ?: ChannelUpstream(this.channelAuth)
     private val refreshLocks = ConcurrentHashMap<String, Mutex>()
     private val discoveredModels = ConcurrentHashMap<String, List<String>>()
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
@@ -164,8 +166,9 @@ class RelayServer(
     private suspend fun collectPoolModels(pool: String): List<String> {
         val now = System.currentTimeMillis()
         val accounts = repository.relayAccounts().filter { account ->
+            val isChannel = Channel.of(account.presetId) != null
             pool in account.poolIds &&
-                account.baseUrl.isNotBlank() &&
+                (isChannel || account.baseUrl.isNotBlank()) &&
                 account.enabledRoutes.isNotEmpty() &&
                 account.expiryDateEpochMs?.let { it <= now } != true
         }
@@ -427,10 +430,20 @@ class RelayServer(
                     val upstreamBody = runInterruptible(Dispatchers.IO) {
                         if (source.request(MAX_RESPONSE_BYTES + 1)) throw IOException("Upstream response too large")
                         try {
-                            parseObject(source.readUtf8())
+                            if (channel == Channel.QODER) {
+                                val reader = SseReader(source)
+                                val frames = generateSequence { reader.read() }
+                                    .map { SseFrameLike(it.event, it.data) }
+                                ChannelStreamDecoder(Channel.QODER).aggregateChatCompletion(candidate.model, frames)
+                            } else {
+                                parseObject(source.readUtf8())
+                            }
                         } catch (err: UnsupportedTranslation) {
                             lease.coolDown(DEFAULT_COOLDOWN_MS)
                             throw err
+                        } catch (err: IllegalStateException) {
+                            lease.coolDown(DEFAULT_COOLDOWN_MS)
+                            throw IOException(err.message ?: "Upstream Qoder stream error", err)
                         }
                     }
                     usage = Usage.from(upstreamBody)

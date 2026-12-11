@@ -101,7 +101,7 @@ class UiFormattingAndCipherTest {
     fun allProvidersHaveOfficialBrandIcons() {
         val providersFile = java.io.File("src/main/assets/providers.json")
         val presets = com.accounthub.app.data.preset.ProviderPresetLoader.parse(providersFile.readText())
-        assertEquals(75, presets.size)
+        assertEquals(76, presets.size)
         presets.forEach { preset ->
             val asset = com.accounthub.app.ui.components.brandAssetFor(preset.id)
             when (asset) {
@@ -332,5 +332,24 @@ class UiFormattingAndCipherTest {
         assertEquals(false, com.accounthub.app.util.isValidHeaderSecret("sk-bad\rtoken"))
         assertEquals(false, com.accounthub.app.util.isValidHeaderSecret("sk bad"))
         assertEquals(false, com.accounthub.app.util.isValidHeaderSecret("sk-密钥"))
+    }
+
+    @Test
+    fun mirroredDownloadUrlValidationWorks() {
+        val original = "https://github.com/xialia-cheng/account-hub-android/releases/download/v0.2.1/app.apk"
+        assertEquals(
+            "https://gh-proxy.com/$original",
+            com.accounthub.app.update.AppUpdater.buildMirroredDownloadUrl(original, "https://gh-proxy.com"),
+        )
+        assertEquals(
+            "https://gh-proxy.com/$original",
+            com.accounthub.app.update.AppUpdater.buildMirroredDownloadUrl(original, "https://gh-proxy.com/"),
+        )
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            com.accounthub.app.update.AppUpdater.buildMirroredDownloadUrl(original, "http://insecure.mirror.com/")
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            com.accounthub.app.update.AppUpdater.buildMirroredDownloadUrl(original, "https://user:pass@mirror.com/")
+        }
     }
 }

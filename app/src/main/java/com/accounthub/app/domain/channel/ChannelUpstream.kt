@@ -3,6 +3,10 @@ package com.accounthub.app.domain.channel
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Credentials
 import com.accounthub.app.domain.model.RelayRoute
+import com.accounthub.app.util.awaitResponse
+import com.accounthub.app.util.isValidHeaderSecret
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -17,6 +21,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 把「网关入站的 OpenAI 请求」改写成各订阅通道官方客户端真正发出的那个请求。
@@ -31,7 +36,7 @@ import java.util.UUID
 class ChannelUpstream(
     private val auth: ChannelAuth,
     /** Qoder 的 COSY 会话按账号缓存，access token 变了就重建。 */
-    private val cosySessions: MutableMap<String, Pair<String, QoderCosy.Session>> = mutableMapOf(),
+    private val cosySessions: MutableMap<String, Pair<String, QoderCosy.Session>> = ConcurrentHashMap(),
 ) {
 
     private val jsonMedia = "application/json".toMediaType()
@@ -45,8 +50,9 @@ class ChannelUpstream(
         body: JsonObject,
         stream: Boolean,
     ): Request {
-        val token = credentials.channelAccessToken?.takeIf(String::isNotBlank)
+        val token = credentials.channelAccessToken?.trim()?.takeIf(String::isNotBlank)
             ?: error("Channel account is missing its access token")
+        require(isValidHeaderSecret(token)) { "订阅通道 Token 包含非法字符或换行，请重新粘贴" }
         val region = credentials.channelRegion
         val spec = channel.upstream
         val rewritten = body(channel, accountId, credentials, body, stream)
@@ -370,54 +376,57 @@ class ChannelUpstream(
      *
      * 成功返回 null，失败返回可直接展示的原因。用 max_tokens=1 压住消耗。
      */
-    fun probe(channel: Channel, accountId: String, credentials: Credentials, model: String): String? {
-        val body = buildJsonObject {
-            put("model", model)
-            put(
-                "messages",
-                JsonArray(
-                    listOf(
-                        buildJsonObject {
-                            put("role", "user")
-                            put("content", "hi")
-                        },
+    suspend fun probe(channel: Channel, accountId: String, credentials: Credentials, model: String): String? =
+        withContext(Dispatchers.IO) {
+            val body = buildJsonObject {
+                put("model", model)
+                put(
+                    "messages",
+                    JsonArray(
+                        listOf(
+                            buildJsonObject {
+                                put("role", "user")
+                                put("content", "hi")
+                            },
+                        ),
                     ),
-                ),
-            )
-            put("max_tokens", 1)
-            put("stream", false)
-        }
-        val request = try {
-            request(channel, accountId, credentials, RelayRoute.CHAT, body, stream = false)
-        } catch (error: Exception) {
-            return error.message ?: "请求构造失败"
-        }
-        return try {
-            http.newCall(request).execute().use { response ->
-                if (response.isSuccessful) return null
-                val raw = response.body?.string().orEmpty()
-                val parsed = runCatching { appJson.parseToJsonElement(raw).jsonObject }.getOrNull()
-                val detail = parsed?.let { json -> (json["error"] as? JsonObject)?.text("message") ?: json.text("message") }
-                detail?.take(200) ?: "上游拒绝（HTTP ${response.code}）"
+                )
+                put("max_tokens", 1)
+                put("stream", false)
             }
-        } catch (error: java.io.IOException) {
-            "网络不可达：${error.message ?: "未知错误"}"
+            val request = try {
+                request(channel, accountId, credentials, RelayRoute.CHAT, body, stream = false)
+            } catch (error: Exception) {
+                return@withContext error.message ?: "请求构造失败"
+            }
+            try {
+                http.newCall(request).awaitResponse().use { response ->
+                    if (response.isSuccessful) return@withContext null
+                    val raw = response.body?.string().orEmpty()
+                    val parsed = runCatching { appJson.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val detail = parsed?.let { json -> (json["error"] as? JsonObject)?.text("message") ?: json.text("message") }
+                    detail?.take(200) ?: "上游拒绝（HTTP ${response.code}）"
+                }
+            } catch (error: java.io.IOException) {
+                "网络不可达：${error.message ?: "未知错误"}"
+            }
         }
-    }
 
     private val http: okhttp3.OkHttpClient = auth.client
 
     /** Trae 的模型列表端点，供模型发现使用。 */
     fun modelsRequest(channel: Channel, accountId: String, credentials: Credentials): Request? {
         val path = channel.upstream.modelsPath ?: return null
+        val token = credentials.channelAccessToken?.trim()?.takeIf(String::isNotBlank) ?: return null
+        require(isValidHeaderSecret(token)) { "登录凭证格式异常，请重新登录通道" }
         val region = credentials.channelRegion
         return Request.Builder()
             .url((channel.upstream.base(region).trimEnd('/') + path).toHttpUrl())
             .header("User-Agent", channel.fingerprint.userAgentFor(region))
-            .header("Authorization", "${channel.fingerprint.authorizationScheme} ${credentials.channelAccessToken.orEmpty()}")
+            .header("Authorization", "${channel.fingerprint.authorizationScheme} $token")
             .apply {
                 channel.fingerprint.duplicatedTokenHeader?.let {
-                    header(it, credentials.channelAccessToken.orEmpty())
+                    header(it, token)
                 }
                 auth.identityHeaders(channel, accountId, region).forEach { (name, value) -> header(name, value) }
             }
@@ -495,6 +504,68 @@ class ChannelStreamDecoder(private val channel: Channel) {
         }
         val inner = outer.text("body") ?: return emptyList()
         return listOf(inner)
+    }
+
+    /** 将只能走 SSE 的通道（如 Qoder）聚合成标准 OpenAI 非流式 chat.completion JSON。 */
+    fun aggregateChatCompletion(model: String, frames: Sequence<SseFrameLike>): JsonObject {
+        val content = StringBuilder()
+        val reasoning = StringBuilder()
+        var finishReason: String? = null
+        var responseId = "chatcmpl-${UUID.randomUUID().toString().take(8)}"
+        var resolvedModel = model
+        var usage: JsonObject? = null
+        var errorMessage: String? = null
+
+        for (frame in frames) {
+            for (rawChunk in decode(frame)) {
+                val trimmed = rawChunk.trim()
+                if (trimmed.isEmpty() || trimmed == "[DONE]") continue
+                val chunk = runCatching { appJson.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: continue
+                (chunk["error"] as? JsonObject)?.text("message")?.let {
+                    errorMessage = it
+                }
+                chunk.text("id")?.let { responseId = it }
+                chunk.text("model")?.let { resolvedModel = it }
+                (chunk["usage"] as? JsonObject)?.let { usage = it }
+                val choices = chunk["choices"] as? JsonArray ?: continue
+                val firstChoice = choices.firstOrNull() as? JsonObject ?: continue
+                firstChoice.text("finish_reason")?.let { finishReason = it }
+                val delta = (firstChoice["delta"] as? JsonObject) ?: (firstChoice["message"] as? JsonObject)
+                delta?.text("content")?.let { content.append(it) }
+                delta?.text("reasoning_content")?.let { reasoning.append(it) }
+            }
+        }
+        if (errorMessage != null && content.isEmpty() && reasoning.isEmpty()) {
+            throw IllegalStateException(errorMessage)
+        }
+        return buildJsonObject {
+            put("id", responseId)
+            put("object", "chat.completion")
+            put("created", System.currentTimeMillis() / 1000L)
+            put("model", resolvedModel)
+            put(
+                "choices",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("index", 0)
+                            put(
+                                "message",
+                                buildJsonObject {
+                                    put("role", "assistant")
+                                    put("content", content.toString())
+                                    if (reasoning.isNotEmpty()) {
+                                        put("reasoning_content", reasoning.toString())
+                                    }
+                                },
+                            )
+                            put("finish_reason", finishReason ?: "stop")
+                        },
+                    )
+                },
+            )
+            usage?.let { put("usage", it) }
+        }
     }
 }
 

@@ -123,6 +123,8 @@ data class Credentials(
     val channelExpiresAt: Long? = null,
     /** 通道地域：null/cn 为默认区，intl 为国际区。 */
     val channelRegion: String? = null,
+    /** 自定义域名邮箱 / 自建邮局的 IMAP/SMTP 协议参数（随 Credentials 加密 JSON 持久化）。 */
+    val customMail: com.accounthub.app.data.preset.MailPreset? = null,
 ) {
     override fun toString(): String = "Credentials([redacted])"
 }

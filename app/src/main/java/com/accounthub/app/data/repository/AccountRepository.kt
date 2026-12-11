@@ -36,6 +36,11 @@ interface AccountRepository {
     suspend fun credentials(id: String): Credentials?
     suspend fun findWithCredentials(id: String): Pair<Account, Credentials>?
     suspend fun save(account: Account, credentials: Credentials? = null)
+    suspend fun saveAll(items: List<Pair<Account, Credentials?>>) {
+        for ((account, credentials) in items) {
+            save(account, credentials)
+        }
+    }
     suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean
     suspend fun updateQuotas(
         id: String,
@@ -90,40 +95,58 @@ internal class RoomAccountRepository(
         }
 
     override suspend fun save(account: Account, credentials: Credentials?) {
+        validateForSave(account)
+        database.withTransaction {
+            saveUnlocked(account, credentials)
+        }
+    }
+
+    override suspend fun saveAll(items: List<Pair<Account, Credentials?>>) {
+        if (items.isEmpty()) return
+        items.forEach { (account, _) -> validateForSave(account) }
+        database.withTransaction {
+            items.forEach { (account, credentials) ->
+                saveUnlocked(account, credentials)
+            }
+        }
+    }
+
+    private fun validateForSave(account: Account) {
         require(account.id.isNotBlank() && account.presetId.isNotBlank() && account.title.isNotBlank())
         require(account.concurrencyLimit > 0)
         require(account.billingProbeType != BillingProbe.CUSTOM || account.customBillingProbe != null)
         account.customBillingProbe?.validate()
         require(account.requestType in setOf("standard", "agent"))
         require(account.poolIds.all(String::isNotBlank) && (!account.relayEnabled || account.poolIds.isNotEmpty()))
-        database.withTransaction {
-            val current = accountsDao.find(account.id)
-            val stored = if (current != null && current.lastCheckedAt >= account.lastCheckedAt) {
-                account.copy(lastCheckedAt = current.lastCheckedAt, quotas = current.toDomain().quotas)
+    }
+
+    private suspend fun saveUnlocked(account: Account, credentials: Credentials?) {
+        val current = accountsDao.find(account.id)
+        val stored = if (current != null && current.lastCheckedAt >= account.lastCheckedAt) {
+            account.copy(lastCheckedAt = current.lastCheckedAt, quotas = current.toDomain().quotas)
+        } else {
+            account
+        }
+        val existingCreds = current?.let { row ->
+            if (row.credentialsJson.isBlank()) {
+                Credentials()
             } else {
-                account
-            }
-            val existingCreds = current?.let { row ->
-                if (row.credentialsJson.isBlank()) {
-                    Credentials()
-                } else {
-                    try {
-                        decodeCredentials(row.credentialsJson)
-                    } catch (err: Exception) {
-                        if (credentials != null) {
-                            throw CredentialDecryptionException("无法读取已有加密凭证，已中止覆盖保存", err)
-                        }
-                        null
+                try {
+                    decodeCredentials(row.credentialsJson)
+                } catch (err: Exception) {
+                    if (credentials != null) {
+                        throw CredentialDecryptionException("无法读取已有加密凭证，已中止覆盖保存", err)
                     }
+                    null
                 }
             }
-            val nextCredentialsJson = when {
-                credentials != null -> encodeCredentials(mergeCredentials(existingCreds, credentials))
-                current != null -> current.credentialsJson
-                else -> encodeCredentials(Credentials())
-            }
-            accountsDao.upsert(stored.toEntity(nextCredentialsJson))
         }
+        val nextCredentialsJson = when {
+            credentials != null -> encodeCredentials(mergeCredentials(existingCreds, credentials))
+            current != null -> current.credentialsJson
+            else -> encodeCredentials(Credentials())
+        }
+        accountsDao.upsert(stored.toEntity(nextCredentialsJson))
     }
 
     override suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean =

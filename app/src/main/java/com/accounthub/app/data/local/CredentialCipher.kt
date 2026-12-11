@@ -136,6 +136,7 @@ internal fun mergeCredentials(existing: Credentials?, incoming: Credentials): Cr
             channelRefreshToken = incoming.channelRefreshToken ?: existing.channelRefreshToken,
             channelExpiresAt = incoming.channelExpiresAt ?: existing.channelExpiresAt,
             channelRegion = incoming.channelRegion ?: existing.channelRegion,
+            customMail = incoming.customMail ?: existing.customMail,
         )
     }
 

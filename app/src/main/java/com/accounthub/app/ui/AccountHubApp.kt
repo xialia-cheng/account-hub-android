@@ -99,6 +99,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
 
     var showEditor by remember { mutableStateOf(false) }
+    var showBulkEmailImport by remember { mutableStateOf(false) }
     var showAllGuidesDialog by remember { mutableStateOf(false) }
     var selectedInboxAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
@@ -303,6 +304,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 )
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "act_bulk_email",
+                        label = "批量导入邮箱",
+                        icon = androidx.compose.material.icons.Icons.Rounded.MailOutline,
+                        onClick = { showBulkEmailImport = true },
+                    ),
+                )
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
                         id = "act_guide",
                         label = "查看 6 类导入教程",
                         icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
@@ -332,6 +341,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             editingAccount = null
                             showEditor = true
                         },
+                    ),
+                )
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "mail_bulk_import",
+                        label = "批量导入邮箱",
+                        icon = androidx.compose.material.icons.Icons.Rounded.MailOutline,
+                        onClick = { showBulkEmailImport = true },
                     ),
                 )
                 add(
@@ -571,12 +588,16 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             fontScale = state.fontScale,
                             updateState = updateState,
                             hasGithubUpdateToken = state.hasGithubUpdateToken,
+                            updateDownloadSource = state.updateDownloadSource,
+                            customUpdateMirror = state.customUpdateMirror,
                             onSelectTheme = hub::setTheme,
                             onSelectFontScale = hub::setFontScale,
                             onCheckUpdate = { hub.checkForUpdates(silent = false) },
                             onDownloadUpdate = hub::downloadUpdate,
                             onCancelUpdate = hub::cancelUpdateDownload,
                             onSaveGithubToken = hub::setGithubUpdateToken,
+                            onSelectUpdateDownloadSource = hub::setUpdateDownloadSource,
+                            onSaveCustomUpdateMirror = hub::setCustomUpdateMirror,
                             onInstallApk = { apkPath ->
                                 val apkFile = java.io.File(apkPath)
                                 if (!apkFile.isFile) {
@@ -624,7 +645,20 @@ fun AccountHubApp(hub: AccountHubViewModel) {
             )
         }
 
+        if (showBulkEmailImport) {
+            com.accounthub.app.ui.screens.BulkEmailImportSheet(
+                presets = hub.presets,
+                existingAccounts = state.allAccounts,
+                onDetectMx = hub::detectEmailDomainMx,
+                onConfirmImport = hub::importBulkEmails,
+                onDismiss = { showBulkEmailImport = false },
+            )
+        }
+
         if (showEditor) {
+            LaunchedEffect(editingAccount?.id) {
+                editingAccount?.id?.let(hub::loadChannelRegion)
+            }
             AccountEditorSheet(
                 editingAccount = editingAccount,
                 presets = hub.presets,

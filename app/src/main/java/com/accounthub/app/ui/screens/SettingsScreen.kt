@@ -74,7 +74,10 @@ import com.accounthub.app.ui.components.displayLabel
 import com.accounthub.app.ui.components.hubContainer
 import com.accounthub.app.ui.theme.LocalHubDensity
 import com.accounthub.app.ui.theme.tabularNumbers
+import com.accounthub.app.update.AppUpdater
+import com.accounthub.app.update.DEFAULT_CN_UPDATE_MIRRORS
 import com.accounthub.app.update.GITHUB_RELEASES_WEB_URL
+import com.accounthub.app.update.UpdateDownloadSource
 import com.accounthub.app.update.UpdateReleaseInfo
 import com.accounthub.app.update.UpdateState
 import java.util.Locale
@@ -86,12 +89,16 @@ fun SettingsScreen(
     fontScale: FontScale,
     updateState: UpdateState,
     hasGithubUpdateToken: Boolean,
+    updateDownloadSource: UpdateDownloadSource,
+    customUpdateMirror: String,
     onSelectTheme: (ThemePreference) -> Unit,
     onSelectFontScale: (FontScale) -> Unit,
     onCheckUpdate: () -> Unit,
-    onDownloadUpdate: (UpdateReleaseInfo) -> Unit,
+    onDownloadUpdate: (UpdateReleaseInfo, UpdateDownloadSource?) -> Unit,
     onCancelUpdate: () -> Unit,
     onSaveGithubToken: (String) -> Unit,
+    onSelectUpdateDownloadSource: (UpdateDownloadSource) -> Unit,
+    onSaveCustomUpdateMirror: (String) -> Unit,
     onInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -108,11 +115,15 @@ fun SettingsScreen(
             AppUpdateCard(
                 updateState = updateState,
                 hasGithubUpdateToken = hasGithubUpdateToken,
+                updateDownloadSource = updateDownloadSource,
+                customUpdateMirror = customUpdateMirror,
                 shape = HubShapes.staticByIndex(index = 0, size = 5),
                 onCheckUpdate = onCheckUpdate,
                 onDownloadUpdate = onDownloadUpdate,
                 onCancelUpdate = onCancelUpdate,
                 onSaveGithubToken = onSaveGithubToken,
+                onSelectUpdateDownloadSource = onSelectUpdateDownloadSource,
+                onSaveCustomUpdateMirror = onSaveCustomUpdateMirror,
                 onInstallApk = onInstallApk,
                 onOpenUrl = onOpenUrl,
             )
@@ -286,11 +297,15 @@ fun SettingsScreen(
 private fun AppUpdateCard(
     updateState: UpdateState,
     hasGithubUpdateToken: Boolean,
+    updateDownloadSource: UpdateDownloadSource,
+    customUpdateMirror: String,
     shape: Shape,
     onCheckUpdate: () -> Unit,
-    onDownloadUpdate: (UpdateReleaseInfo) -> Unit,
+    onDownloadUpdate: (UpdateReleaseInfo, UpdateDownloadSource?) -> Unit,
     onCancelUpdate: () -> Unit,
     onSaveGithubToken: (String) -> Unit,
+    onSelectUpdateDownloadSource: (UpdateDownloadSource) -> Unit,
+    onSaveCustomUpdateMirror: (String) -> Unit,
     onInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
@@ -298,6 +313,7 @@ private fun AppUpdateCard(
     var tokenExpanded by remember { mutableStateOf(false) }
     var tokenInput by remember { mutableStateOf("") }
     var tokenVisible by remember { mutableStateOf(false) }
+    var mirrorInput by remember(customUpdateMirror) { mutableStateOf(customUpdateMirror) }
 
     LaunchedEffect(updateState) {
         if (updateState is UpdateState.Error &&
@@ -478,7 +494,14 @@ private fun AppUpdateCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = { onDownloadUpdate(release) },
+                        onClick = {
+                            val source = if (updateDownloadSource == UpdateDownloadSource.CUSTOM) {
+                                UpdateDownloadSource.CUSTOM
+                            } else {
+                                UpdateDownloadSource.CN_PROXY
+                            }
+                            onDownloadUpdate(release, source)
+                        },
                         contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
@@ -491,14 +514,40 @@ private fun AppUpdateCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "立即下载更新",
+                            if (updateDownloadSource == UpdateDownloadSource.CUSTOM) "镜像下载更新" else "国内加速下载",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { onDownloadUpdate(release, UpdateDownloadSource.DIRECT) },
+                        contentPadding = compactButtonPadding,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            "直连",
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     OutlinedButton(
-                        onClick = { onOpenUrl(release.htmlUrl) },
+                        onClick = {
+                            val url = if (updateDownloadSource != UpdateDownloadSource.DIRECT) {
+                                runCatching {
+                                    val prefix = if (updateDownloadSource == UpdateDownloadSource.CUSTOM && customUpdateMirror.isNotBlank()) {
+                                        customUpdateMirror
+                                    } else {
+                                        DEFAULT_CN_UPDATE_MIRRORS.first()
+                                    }
+                                    AppUpdater.buildMirroredDownloadUrl(release.downloadUrl, prefix)
+                                }.getOrDefault(release.htmlUrl)
+                            } else {
+                                release.htmlUrl
+                            }
+                            onOpenUrl(url)
+                        },
                         contentPadding = compactButtonPadding,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
@@ -621,7 +670,11 @@ private fun AppUpdateCard(
                     FilledTonalButton(
                         onClick = {
                             val rel = updateState.release
-                            if (rel != null) onDownloadUpdate(rel) else onCheckUpdate()
+                            if (rel != null) {
+                                onDownloadUpdate(rel, UpdateDownloadSource.CN_PROXY)
+                            } else {
+                                onCheckUpdate()
+                            }
                         },
                         contentPadding = compactButtonPadding,
                         modifier = Modifier
@@ -635,11 +688,25 @@ private fun AppUpdateCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "重试",
+                            if (updateState.release != null) "国内加速重试" else "重试",
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (updateState.release != null) {
+                        OutlinedButton(
+                            onClick = { onDownloadUpdate(updateState.release, UpdateDownloadSource.DIRECT) },
+                            contentPadding = compactButtonPadding,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                "直连",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     OutlinedButton(
                         onClick = { onOpenUrl(updateState.release?.htmlUrl ?: GITHUB_RELEASES_WEB_URL) },
@@ -653,13 +720,60 @@ private fun AppUpdateCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "浏览器下载",
+                            "浏览器",
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "安装包下载线路",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HubSegmentedControl(
+                options = UpdateDownloadSource.entries,
+                selected = updateDownloadSource,
+                onSelect = onSelectUpdateDownloadSource,
+                labelOf = { source ->
+                    when (source) {
+                        UpdateDownloadSource.DIRECT -> "官方直连"
+                        UpdateDownloadSource.CN_PROXY -> "国内加速"
+                        UpdateDownloadSource.CUSTOM -> "自定义镜像"
+                    }
+                },
+            )
+            if (updateDownloadSource == UpdateDownloadSource.CUSTOM) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = mirrorInput,
+                        onValueChange = { mirrorInput = it },
+                        label = { Text("HTTPS 镜像前缀", maxLines = 1) },
+                        placeholder = { Text("https://gh-proxy.com/") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = { onSaveCustomUpdateMirror(mirrorInput) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("保存")
+                    }
+                }
+                Text(
+                    text = "安全提示：镜像仅用于公开安装包下载，绝不会发送 GitHub Token，且安装前会校验包名与签名证书。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

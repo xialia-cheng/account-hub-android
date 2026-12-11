@@ -811,5 +811,13 @@
     "authType": "auto_detect",
     "popularityRank": 75,
     "probe": "auto"
+  },
+  {
+    "id": "custom-mail",
+    "name": "自定义域名邮箱 (IMAP/SMTP)",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 76,
+    "probe": "local"
   }
 ]

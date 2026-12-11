@@ -2,7 +2,10 @@ package com.accounthub.app.domain.channel
 
 import com.accounthub.app.data.preset.appJson
 import com.accounthub.app.domain.model.Credentials
+import com.accounthub.app.util.awaitResponse
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -111,7 +114,7 @@ class ChannelAuth(private val http: OkHttpClient) {
 
     // ------------------------------------------------------------ PKCE 换 token
 
-    fun exchangeCode(channel: Channel, code: String, verifier: String): ChannelTokens {
+    suspend fun exchangeCode(channel: Channel, code: String, verifier: String): ChannelTokens {
         val spec = channel.oauth as? OAuthSpec.PkceLoopback
             ?: throw ChannelAuthException("该通道不支持授权码兑换")
         val form = FormBody.Builder()
@@ -127,7 +130,7 @@ class ChannelAuth(private val http: OkHttpClient) {
     // --------------------------------------------------------------- 设备码流程
 
     /** 发起设备码。用户拿 user_code 去 verification_uri 输入。 */
-    fun requestDeviceCode(channel: Channel): DeviceCodeChallenge {
+    suspend fun requestDeviceCode(channel: Channel): DeviceCodeChallenge {
         val spec = channel.oauth as? OAuthSpec.DeviceCode
             ?: throw ChannelAuthException("该通道不支持设备码登录")
         val form = FormBody.Builder().add("client_id", spec.clientId).apply {
@@ -233,7 +236,7 @@ class ChannelAuth(private val http: OkHttpClient) {
      * Copilot 特例：GitHub token 本身长期有效，但上游只认再用它换出来的短期
      * Copilot 会话 token。
      */
-    fun exchangeCopilotSession(githubToken: String): ChannelTokens {
+    suspend fun exchangeCopilotSession(githubToken: String): ChannelTokens {
         val request = Request.Builder()
             .url("https://api.github.com/copilot_internal/v2/token")
             .header("Authorization", "token $githubToken")
@@ -258,7 +261,7 @@ class ChannelAuth(private val http: OkHttpClient) {
     fun canRefresh(channel: Channel): Boolean = channel.oauth !is OAuthSpec.ManualToken
 
     /** 用 refresh_token 续期。 */
-    fun refresh(channel: Channel, credentials: Credentials): ChannelTokens {
+    suspend fun refresh(channel: Channel, credentials: Credentials): ChannelTokens {
         val refreshToken = credentials.channelRefreshToken?.takeIf(String::isNotBlank)
             ?: throw ChannelAuthException("登录已失效，请重新登录")
         if (channel == Channel.COPILOT) return exchangeCopilotSession(refreshToken)
@@ -340,17 +343,17 @@ class ChannelAuth(private val http: OkHttpClient) {
         return ChannelTokens(token, json.text("refresh_token"), expiry)
     }
 
-    private fun postForm(
+    private suspend fun postForm(
         channel: Channel,
         endpoint: String,
         form: FormBody,
         withIdentity: Boolean,
     ): ChannelTokens = tokensFrom(formJson(channel, endpoint, form, withIdentity).second)
 
-    private fun postJson(channel: Channel, endpoint: String, form: FormBody): JsonObject =
+    private suspend fun postJson(channel: Channel, endpoint: String, form: FormBody): JsonObject =
         formJson(channel, endpoint, form).second
 
-    private fun formJson(
+    private suspend fun formJson(
         channel: Channel,
         endpoint: String,
         form: FormBody,
@@ -371,9 +374,9 @@ class ChannelAuth(private val http: OkHttpClient) {
         return execute(builder.build())
     }
 
-    private fun execute(request: Request): Pair<Int, JsonObject> {
+    private suspend fun execute(request: Request): Pair<Int, JsonObject> = withContext(Dispatchers.IO) {
         val response = try {
-            http.newCall(request).execute()
+            http.newCall(request).awaitResponse()
         } catch (error: ChannelAuthException) {
             throw error
         } catch (error: IOException) {
@@ -383,7 +386,7 @@ class ChannelAuth(private val http: OkHttpClient) {
             val body = resolved.body?.string().orEmpty()
             val json = runCatching { appJson.parseToJsonElement(body).jsonObject }.getOrNull()
                 ?: throw ChannelAuthException("响应格式不正确（HTTP ${resolved.code}）", resolved.code)
-            return resolved.code to json
+            resolved.code to json
         }
     }
 }

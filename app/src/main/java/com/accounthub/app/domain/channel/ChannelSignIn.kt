@@ -51,7 +51,7 @@ sealed interface ChannelSignIn {
  */
 class ChannelSignInFlow(private val auth: ChannelAuth) {
 
-    fun begin(channel: Channel): ChannelSignIn = when (val spec = channel.oauth) {
+    suspend fun begin(channel: Channel): ChannelSignIn = when (val spec = channel.oauth) {
         is OAuthSpec.PkceLoopback -> {
             val verifier = DeviceIdentity.codeVerifier()
             val state = DeviceIdentity.state()
@@ -79,7 +79,7 @@ class ChannelSignInFlow(private val auth: ChannelAuth) {
     }
 
     /** PKCE 收尾：校验 state、换 token。 */
-    fun finishPkce(channel: Channel, pending: ChannelSignIn.AwaitingCode, raw: String): ChannelTokens {
+    suspend fun finishPkce(channel: Channel, pending: ChannelSignIn.AwaitingCode, raw: String): ChannelTokens {
         auth.verifyState(raw, pending.state)
         val code = auth.extractCode(raw)
         return auth.exchangeCode(channel, code, pending.verifier)
@@ -89,7 +89,7 @@ class ChannelSignInFlow(private val auth: ChannelAuth) {
      * Copilot 的 device flow 换到的是 GitHub token，还得再换一次 Copilot 会话 token。
      * 其它通道直接用。
      */
-    fun normalize(channel: Channel, tokens: ChannelTokens): ChannelTokens =
+    suspend fun normalize(channel: Channel, tokens: ChannelTokens): ChannelTokens =
         if (channel == Channel.COPILOT && tokens.accessToken.isNotBlank()) {
             auth.exchangeCopilotSession(tokens.accessToken)
         } else {

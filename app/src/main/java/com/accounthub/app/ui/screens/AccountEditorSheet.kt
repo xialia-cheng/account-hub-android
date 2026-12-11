@@ -227,6 +227,11 @@ fun AccountEditorSheet(
         customUsername = ""
         validationError = null
     }
+    var customImapHost by remember(editingAccount) { mutableStateOf("") }
+    var customImapPort by remember(editingAccount) { mutableStateOf("993") }
+    var customSmtpHost by remember(editingAccount) { mutableStateOf("") }
+    var customSmtpPort by remember(editingAccount) { mutableStateOf("465") }
+    var customSmtpStartTls by remember(editingAccount) { mutableStateOf(false) }
     val activeAccountId = editingAccount?.id ?: draftAccount?.id
 
     val isPresetPicker = !isEditing && selectedPreset == null
@@ -681,6 +686,64 @@ fun AccountEditorSheet(
                                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            if (activeCategory == Category.EMAIL && activePreset?.mail == null) {
+                                Text(
+                                    text = if (isEditing) "自定义域名邮局协议（留空则保留已有配置）" else "自定义域名邮局 IMAP / SMTP",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = customImapHost,
+                                        onValueChange = { customImapHost = it },
+                                        label = { Text("IMAP 服务器", maxLines = 1) },
+                                        placeholder = { Text("mail.yourdomain.com") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(2f),
+                                    )
+                                    OutlinedTextField(
+                                        value = customImapPort,
+                                        onValueChange = { customImapPort = it.filter(Char::isDigit).take(5) },
+                                        label = { Text("端口", maxLines = 1) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = customSmtpHost,
+                                        onValueChange = { customSmtpHost = it },
+                                        label = { Text("SMTP 服务器（可选）", maxLines = 1) },
+                                        placeholder = { Text("默认同 IMAP") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(2f),
+                                    )
+                                    OutlinedTextField(
+                                        value = customSmtpPort,
+                                        onValueChange = { customSmtpPort = it.filter(Char::isDigit).take(5) },
+                                        label = { Text("端口", maxLines = 1) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "SMTP 使用 STARTTLS（587 端口常用）",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Switch(
+                                        checked = customSmtpStartTls,
+                                        onCheckedChange = { customSmtpStartTls = it },
+                                    )
+                                }
+                            }
                         }
                         AuthType.OAUTH2 -> {
                             OutlinedTextField(
@@ -1219,13 +1282,41 @@ fun AccountEditorSheet(
                             }
                             val scopedPassword = cleanedPassword.takeIf { activeAuthType == AuthType.IMAP_APP_PASSWORD }
                             val scopedOAuthClientId = trimmedOAuthClientId.takeIf { activeAuthType == AuthType.OAUTH2 }
+                            val trimmedImapHost = customImapHost.trim()
+                            val scopedCustomMail = if (activeCategory == Category.EMAIL &&
+                                activePreset?.mail == null &&
+                                activeAuthType == AuthType.IMAP_APP_PASSWORD &&
+                                trimmedImapHost.isNotEmpty()
+                            ) {
+                                val imapPort = customImapPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: run {
+                                    validationError = "IMAP 端口需在 1-65535 之间"
+                                    return@Button
+                                }
+                                val smtpPort = customSmtpPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: run {
+                                    validationError = "SMTP 端口需在 1-65535 之间"
+                                    return@Button
+                                }
+                                com.accounthub.app.data.preset.MailPreset(
+                                    imapHost = trimmedImapHost,
+                                    smtpHost = customSmtpHost.trim().ifBlank { trimmedImapHost },
+                                    imapPort = imapPort,
+                                    smtpPort = smtpPort,
+                                    smtpStartTls = customSmtpStartTls || smtpPort == 587,
+                                )
+                            } else {
+                                if (!isEditing && activeCategory == Category.EMAIL && activePreset?.mail == null && activeAuthType == AuthType.IMAP_APP_PASSWORD) {
+                                    validationError = "自定义域名邮箱需要填写 IMAP 服务器地址"
+                                    return@Button
+                                }
+                                null
+                            }
                             val hasAnyCredentialInput = listOf(
                                 scopedApiKey.orEmpty(),
                                 scopedUsername.orEmpty(),
                                 scopedPassword.orEmpty(),
                                 scopedOAuthClientId.orEmpty(),
                                 scopedTotp.orEmpty(),
-                            ).any { it.isNotBlank() }
+                            ).any { it.isNotBlank() } || scopedCustomMail != null
                             val credentialsToSave = if (hasAnyCredentialInput) {
                                 Credentials(
                                     apiKey = scopedApiKey,
@@ -1233,6 +1324,7 @@ fun AccountEditorSheet(
                                     password = scopedPassword,
                                     oauthClientId = scopedOAuthClientId,
                                     totpSecret = scopedTotp,
+                                    customMail = scopedCustomMail,
                                 )
                             } else {
                                 null

@@ -53,6 +53,8 @@ internal class AccountHubApplication : Application() {
             repository = repository,
             httpClient = httpClient,
             scheduler = AccountScheduler(clock = { SystemClock.elapsedRealtime() }),
+            channelAuth = channelAuth,
+            channelUpstream = channelUpstream,
         )
     }
     val auth by lazy { AuthAdapter(this, repository) }

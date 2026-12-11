@@ -113,4 +113,40 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
     private fun httpsUri(value: String): Uri = Uri.parse(value).also {
         require(it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null && it.fragment == null)
     }
+
+    companion object {
+        const val MICROSOFT_AUTH_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+        const val MICROSOFT_TOKEN_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+
+        /**
+         * 为批量导入的 Outlook/Hotmail `refresh_token` 合成 AppAuth [AuthState] JSON，
+         * 使得后续 `accessToken()` 可直接静默换取 access token 并走 XOAUTH2。
+         */
+        fun buildMicrosoftOAuthState(
+            clientId: String,
+            refreshToken: String,
+            authEndpoint: String = MICROSOFT_AUTH_ENDPOINT,
+            tokenEndpoint: String = MICROSOFT_TOKEN_ENDPOINT,
+        ): String {
+            val cleanClientId = clientId.trim()
+            val cleanRefresh = refreshToken.trim()
+            require(cleanClientId.isNotBlank() && cleanRefresh.isNotBlank()) {
+                "OAuth client_id 和 refresh_token 不能为空"
+            }
+            val config = AuthorizationServiceConfiguration(
+                Uri.parse(authEndpoint),
+                Uri.parse(tokenEndpoint),
+            )
+            val tokenRequest = net.openid.appauth.TokenRequest.Builder(config, cleanClientId)
+                .setGrantType(net.openid.appauth.GrantTypeValues.REFRESH_TOKEN)
+                .setRefreshToken(cleanRefresh)
+                .build()
+            val tokenResponse = net.openid.appauth.TokenResponse.Builder(tokenRequest)
+                .setRefreshToken(cleanRefresh)
+                .build()
+            val state = AuthState(config)
+            state.update(tokenResponse, null)
+            return state.jsonSerializeString()
+        }
+    }
 }
