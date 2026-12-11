@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "::error::Layout check shell failure on line %s (%s)\n" "$LINENO" "$BASH_COMMAND"' ERR
 
 adb shell wm size 1080x2280
 adb shell wm density 400
@@ -15,8 +16,18 @@ build_and_install() {
 instrument() {
     local log="$1"
     shift
-    adb shell am instrument -w "$@" com.accounthub.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$log" &&
-        grep -q '^OK ([1-9][0-9]* test' "$log"
+    if adb shell am instrument -w "$@" com.accounthub.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$log" &&
+        grep -q '^OK ([1-9][0-9]* test' "$log"; then
+        return 0
+    fi
+    grep -Ei 'error in |failure in |AssertionError:|IllegalStateException:|Tests run:|INSTRUMENTATION_|^FAILURES|^OK |Exception' "$log" |
+        head -30 |
+        while IFS= read -r reason; do
+            reason="${reason//%/%25}"
+            printf '::warning::%s %s\n' "$log" "${reason//$'\r'/}"
+        done || true
+    echo "::error::Android instrumentation did not pass ($log)"
+    return 1
 }
 
 pull_image() {
@@ -52,12 +63,14 @@ for name in "${comparison_images[@]}" inbox-360-default layout-412-default layou
     pull_image "$name.png" "$name.png" || true
 done
 
+adb shell run-as com.accounthub.app rm -f files/layout-screenshots/account-editor-ime.png
 adb shell wm size 800x2280
 original_font=$(adb shell settings get system font_scale | tr -d '\r')
 adb shell settings put system font_scale 2.0
+adb shell am force-stop com.accounthub.app
 instrument narrow-instrumentation.log -e class 'com.accounthub.app.CompactUiSmokeTest#accountEditorKeepsSaveAboveTheKeyboard' || status=$?
 pull_image account-editor-ime.png account-editor-320-2x-ime.png || true
-if [[ "$original_font" == "null" ]]; then
+if [[ "$original_font" == "null" || -z "$original_font" ]]; then
     adb shell settings delete system font_scale
 else
     adb shell settings put system font_scale "$original_font"
@@ -68,11 +81,5 @@ if (( status == 0 )); then
     adb shell am start -W -n com.accounthub.app/.ui.MainActivity
     sleep 4
     adb exec-out screencap -p > emulator-screenshots/accounts-home.png
-else
-    grep -Eh '^(Error in |Failure in |java.lang.AssertionError:|java.lang.IllegalStateException:|Tests run:|INSTRUMENTATION_FAILED:)' instrumentation.log narrow-instrumentation.log |
-        while IFS= read -r reason; do
-            reason="${reason//%/%25}"
-            printf '::error::%s\n' "${reason//$'\r'/}"
-        done || true
 fi
 exit "$status"
