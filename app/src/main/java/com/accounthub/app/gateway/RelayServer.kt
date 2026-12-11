@@ -4,6 +4,7 @@ import com.accounthub.app.data.repository.AccountRepository
 import com.accounthub.app.domain.adapter.providerKey
 import com.accounthub.app.domain.channel.Channel
 import com.accounthub.app.domain.channel.ChannelAuth
+import com.accounthub.app.domain.channel.ChannelAuthException
 import com.accounthub.app.domain.channel.ChannelStreamDecoder
 import com.accounthub.app.domain.channel.ChannelUpstream
 import com.accounthub.app.domain.channel.SseFrameLike
@@ -106,6 +107,7 @@ class RelayServer(
 
     fun removeAccountState(accountId: String) {
         discoveredModels.remove(accountId)
+        channelUpstream.forgetQoderSession(accountId)
         refreshLocks.remove(accountId)
         scheduler.forgetAccount(accountId)
     }
@@ -371,14 +373,16 @@ class RelayServer(
 
         val request = try {
             if (channel != null) {
-                channelUpstream.request(
-                    channel = channel,
-                    accountId = account.id,
-                    credentials = credentials,
-                    route = candidate.route,
-                    body = body,
-                    stream = payload.streaming,
-                )
+                withContext(Dispatchers.IO) {
+                    channelUpstream.request(
+                        channel = channel,
+                        accountId = account.id,
+                        credentials = credentials,
+                        route = candidate.route,
+                        body = body,
+                        stream = payload.streaming,
+                    )
+                }
             } else {
                 Request.Builder()
                     .url(apiEndpoint(account.baseUrl, candidate.route, candidate.model, payload.streaming))
@@ -386,6 +390,10 @@ class RelayServer(
                     .providerKey(candidate.route, secret)
                     .build()
             }
+        } catch (error: ChannelAuthException) {
+            return Failure(if (error.statusCode == 401) 401 else 502, error.message ?: "Qoder authorization failed", true)
+        } catch (_: IOException) {
+            return Failure(502, "Could not connect to Qoder authorization service", true)
         } catch (_: IllegalArgumentException) {
             return Failure(502, "Invalid upstream configuration", true)
         }

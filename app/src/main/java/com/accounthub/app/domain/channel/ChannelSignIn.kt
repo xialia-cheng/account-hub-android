@@ -60,7 +60,7 @@ sealed interface ChannelSignIn {
  */
 class ChannelSignInFlow(private val auth: ChannelAuth) {
 
-    fun begin(channel: Channel): ChannelSignIn = when (val spec = channel.oauth) {
+    fun begin(channel: Channel, region: String? = null): ChannelSignIn = when (val spec = channel.oauth) {
         is OAuthSpec.PkceLoopback -> {
             val verifier = DeviceIdentity.codeVerifier()
             val state = DeviceIdentity.state()
@@ -78,7 +78,7 @@ class ChannelSignInFlow(private val auth: ChannelAuth) {
             val verifier = DeviceIdentity.codeVerifier()
             val nonce = DeviceIdentity.state()
             ChannelSignIn.AwaitingPoll(
-                authorizationUrl = auth.authorizationUrl(channel, nonce, verifier),
+                authorizationUrl = auth.authorizationUrl(channel, nonce, verifier, region),
                 nonce = nonce,
                 verifier = verifier,
                 channel = channel,

@@ -31,6 +31,37 @@ class ChannelAuthTest {
     }
 
     @Test
+    fun qoderUsesTheSameRegionForBrowserPollingAndAccountIdentity() = runBlocking {
+        val observed = mutableListOf<okhttp3.Request>()
+        val auth = authWithResponses(
+            200 to """{"token":"fixture-token"}""",
+            200 to """{"data":{"id":"upstream-account","userType":"personal_standard"}}""",
+            200 to """{"assistant":[{"key":"usable","enable":true},{"key":"disabled","enable":false}]}""",
+            200 to """{"choices":[{"message":{"content":"ok"}}]}""",
+            observe = { observed.add(it) },
+        )
+        val flow = ChannelSignInFlow(auth)
+        val login = flow.begin(Channel.QODER, "cn") as ChannelSignIn.AwaitingPoll
+        assertTrue(login.authorizationUrl.startsWith("https://qoder.com.cn/device/selectAccounts?"))
+        val tokens = auth.pollPkceToken(Channel.QODER, login.verifier, login.nonce, intervalSeconds = 0, region = "cn")
+        val upstream = ChannelUpstream(auth)
+        val credentials = flow.credentials(tokens, "cn")
+        assertEquals(listOf("usable"), upstream.discoverModels(Channel.QODER, "local-account", credentials))
+        assertNull(upstream.probe(Channel.QODER, "local-account", credentials, "usable"))
+        assertEquals(listOf("openapi.qoder.com.cn", "openapi.qoder.com.cn", "gateway.qoder.com.cn", "gateway.qoder.com.cn"), observed.map { it.url.host })
+        assertEquals("Bearer fixture-token", observed[1].header("Authorization"))
+        assertTrue(observed[2].header("Authorization").orEmpty().startsWith("Bearer COSY."))
+        assertEquals("1", observed[2].url.queryParameter("Encode"))
+        assertEquals("upstream-account", observed[3].header("cosy-user"))
+    }
+
+    @Test
+    fun qoderRejectsExpiredIdentityBeforeInference() {
+        val upstream = ChannelUpstream(authWithResponses(200 to """{"code":"105","message":"Login expired"}"""))
+        assertEquals(QODER_LOGIN_EXPIRED, upstream.probe(Channel.QODER, "account", Credentials(channelAccessToken = "test-token"), "model"))
+    }
+
+    @Test
     fun codexRequiresAnExactCallbackAndStateBeforeExchanging() {
         val channel = Channel.CODEX
         val auth = authWithResponses()
@@ -82,7 +113,7 @@ class ChannelAuthTest {
     fun verificationRejectsHttpSuccessWithoutAnInferenceResponse() {
         val credentials = Credentials(channelAccessToken = "test-token")
         val errorFrame = """data: {"statusCodeValue":403,"body":"forbidden"}""" + "\n\n"
-        val rejected = ChannelUpstream(authWithResponses(200 to errorFrame))
+        val rejected = ChannelUpstream(authWithResponses(qoderIdentity, 200 to errorFrame))
         assertEquals(
             "Qoder 拒绝访问，请检查账号区域及模型权限",
             rejected.probe(Channel.QODER, "account", credentials, "test-model"),
@@ -100,6 +131,7 @@ class ChannelAuthTest {
         val credentials = Credentials(channelAccessToken = "test-token")
         val qoder = ChannelUpstream(
             authWithResponses(
+                qoderIdentity,
                 200 to """{"data":{"models":[{"modelKey":"real-model","id":"display-only"},{"model_key":"real-model"}]}}""",
             ),
         )
@@ -117,7 +149,7 @@ class ChannelAuthTest {
             200 to """{"success":false,"data":[{"id":"unusable"}]}""",
         )
         for (response in errors) {
-            val upstream = ChannelUpstream(authWithResponses(response))
+            val upstream = ChannelUpstream(authWithResponses(qoderIdentity, response))
             assertThrows(IllegalStateException::class.java) {
                 runBlocking { upstream.discoverModels(Channel.QODER, "account", credentials) }
             }
@@ -129,7 +161,7 @@ class ChannelAuthTest {
         val expired = """{"code":"105","message":"Login expired"}"""
         val wrapped = """data: {"statusCodeValue":200,"body":$expired}""" + "\n\n"
         val credentials = Credentials(channelAccessToken = "test-token")
-        val qoder = ChannelUpstream(authWithResponses(200 to expired, 200 to wrapped, 200 to expired))
+        val qoder = ChannelUpstream(authWithResponses(qoderIdentity, 200 to expired, 200 to wrapped, 200 to expired))
 
         assertEquals(QODER_LOGIN_EXPIRED, qoder.probe(Channel.QODER, "account", credentials, "model"))
         assertEquals(QODER_LOGIN_EXPIRED, qoder.probe(Channel.QODER, "account", credentials, "model"))
@@ -139,10 +171,16 @@ class ChannelAuthTest {
         assertEquals(QODER_LOGIN_EXPIRED, failure.message)
     }
 
-    private fun authWithResponses(vararg responses: Pair<Int, String>): ChannelAuth {
+    private val qoderIdentity = 200 to """{"id":"qoder-fixture","userType":"personal_standard"}"""
+
+    private fun authWithResponses(
+        vararg responses: Pair<Int, String>,
+        observe: (okhttp3.Request) -> Unit = {},
+    ): ChannelAuth {
         val queue = ArrayDeque(responses.toList())
         return ChannelAuth(
             OkHttpClient.Builder().addInterceptor { chain ->
+                observe(chain.request())
                 val (status, body) = checkNotNull(queue.removeFirstOrNull()) { "Unexpected authorization request" }
                 Response.Builder()
                     .request(chain.request())
