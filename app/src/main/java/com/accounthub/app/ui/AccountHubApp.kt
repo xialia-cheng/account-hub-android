@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -28,13 +29,17 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,7 +47,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.ui.components.HubDestination
@@ -84,6 +95,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     val presetsById = remember(hub.presets) { hub.presets.associateBy { it.id } }
 
     val context = LocalContext.current
+    val density = LocalDensity.current
+    var addAccountHeight by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val haptics = rememberHubHaptics()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -98,6 +111,12 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     var showAllGuidesDialog by remember { mutableStateOf(false) }
     val selectedInboxAccountId = navigation.mailboxId
     var editingAccount by remember { mutableStateOf<Account?>(null) }
+
+    fun openAccountPicker() {
+        editingAccount = null
+        showEditor = true
+    }
+
     var manualQuotaAccount by remember { mutableStateOf<Account?>(null) }
     var totpAccount by remember { mutableStateOf<Account?>(null) }
     var balanceEstimateAccount by remember { mutableStateOf<Account?>(null) }
@@ -405,6 +424,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
             )
         }
 
+        val hasAccountAction = destination == HubDestination.ACCOUNTS && state.allAccounts.isNotEmpty()
+        val accountActionClearance = if (hasAccountAction) {
+            with(density) {
+                addAccountHeight.toDp() + 16.dp
+            }
+        } else {
+            0.dp
+        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.surface,
@@ -429,7 +456,28 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                     current = destination,
                     onSelectDestination = { hub.navigate(it) },
                     relayRunningPort = state.runningRelayPort.takeIf { state.relayProgress == null },
+                    hasUpdateAvailable = updateState is com.accounthub.app.update.UpdateState.Available ||
+                        updateState is com.accounthub.app.update.UpdateState.ReadyToInstall,
                 )
+            },
+            floatingActionButton = {
+                if (hasAccountAction) {
+                    Box(Modifier.imePadding()) {
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                haptics.click()
+                                openAccountPicker()
+                            },
+                            modifier = Modifier
+                                .onSizeChanged { addAccountHeight = it.height }
+                                .semantics { contentDescription = "添加账号" },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                            text = { Text("添加账号", modifier = Modifier.clearAndSetSemantics {}) },
+                        )
+                    }
+                }
             },
         ) { innerPadding ->
             AnimatedContent(
@@ -461,10 +509,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 hub.setSearch("")
                                 searchExpanded = false
                             },
-                            onAddAccount = {
-                                editingAccount = null
-                                showEditor = true
-                            },
+                            onAddAccount = ::openAccountPicker,
+                            floatingActionClearance = accountActionClearance,
                             onOpenImportGuide = {
                                 showAllGuidesDialog = true
                             },
@@ -617,8 +663,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 },
                 onManualAdd = {
                     showMailboxImport = false
-                    editingAccount = null
-                    showEditor = true
+                    openAccountPicker()
                 },
                 onDismiss = { showMailboxImport = false },
             )

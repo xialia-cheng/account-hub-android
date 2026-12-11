@@ -103,6 +103,7 @@ fun AccountsScreen(
     onSelectGrouping: (GroupBy) -> Unit,
     onClearFilters: () -> Unit,
     onAddAccount: () -> Unit,
+    floatingActionClearance: androidx.compose.ui.unit.Dp,
     onOpenImportGuide: () -> Unit,
     onEditAccount: (Account) -> Unit,
     onDeleteAccount: (Account) -> Unit,
@@ -152,15 +153,10 @@ fun AccountsScreen(
             start = density.pagePadding,
             end = density.pagePadding,
             top = 4.dp,
-            bottom = density.pagePadding,
+            bottom = density.pagePadding + floatingActionClearance,
         ),
         verticalArrangement = Arrangement.spacedBy(if (isSegmentedGroups) 3.dp else density.cardSpacing),
     ) {
-        if (state.allAccounts.isNotEmpty()) {
-            item(key = "add_account") {
-                AddAccountButton(onAddAccount)
-            }
-        }
         item(key = "category_filters", contentType = "filter_row") {
             val categoryScroll = rememberScrollState()
             Row(
@@ -974,10 +970,6 @@ private fun AddAccountButton(onClick: () -> Unit) {
         onClick = onClick,
         interactionSource = interaction,
         modifier = Modifier.heightIn(min = 48.dp),
-        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-            containerColor = com.accounthub.app.ui.theme.HubAccent,
-            contentColor = androidx.compose.ui.graphics.Color.White,
-        ),
     ) {
         Row(Modifier.offset(y = offset), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Add, contentDescription = null)
