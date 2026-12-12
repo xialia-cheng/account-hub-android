@@ -406,7 +406,8 @@ fun AccountEditorSheet(
                     presets.filter { preset ->
                         val channelName = Channel.of(preset.id)?.displayName.orEmpty()
                         val matchesQuery = query.isEmpty() || preset.name.contains(query, ignoreCase = true) ||
-                            preset.id.contains(query, ignoreCase = true) || channelName.contains(query, ignoreCase = true)
+                            preset.id.contains(query, ignoreCase = true) || channelName.contains(query, ignoreCase = true) ||
+                            (preset.id == "google_workspace" && "谷歌企业邮箱".contains(query))
                         matchesQuery && (presetCategory == null || preset.category == presetCategory)
                     }
                 }
@@ -638,7 +639,7 @@ fun AccountEditorSheet(
 
                     // 3. Minimal Credentials Section
                     val supportsOAuthSwitch = activeCategory == Category.EMAIL &&
-                        (activePreset?.id in setOf("gmail", "outlook") || activeAuthType == AuthType.OAUTH2)
+                        (activePreset?.id in setOf("gmail", "google_workspace", "outlook") || activeAuthType == AuthType.OAUTH2)
                     if (supportsOAuthSwitch) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             FilterChip(

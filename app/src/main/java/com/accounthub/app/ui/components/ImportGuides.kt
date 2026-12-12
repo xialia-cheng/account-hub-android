@@ -84,8 +84,8 @@ fun guideForPreset(
 
     if (authType == AuthType.IMAP_APP_PASSWORD || preset?.category == Category.EMAIL) {
         return when (id) {
-            "gmail" -> ImportGuide(
-                title = "Gmail 应用专用密码（免谷歌云）",
+            "gmail", "google_workspace" -> ImportGuide(
+                title = if (id == "google_workspace") "Google Workspace 企业邮箱" else "Gmail 应用专用密码（免谷歌云）",
                 summary = "无需创建 Google Cloud 项目，直接用 16 位应用专用密码连接 IMAP/SMTP。",
                 steps = listOf(
                     "先在 Google 账号「安全性」中开启「两步验证」。",
@@ -94,7 +94,11 @@ fun guideForPreset(
                 ),
                 actionLabel = "打开 Google 应用专用密码",
                 actionUrl = "https://myaccount.google.com/apppasswords",
-                tips = "已内置 imap.gmail.com:993 与 smtp.gmail.com:465，并支持 IMAP QUOTA 查容量。",
+                tips = if (id == "google_workspace") {
+                    "若无应用专用密码入口或 IMAP 被禁用，请联系管理员确认企业策略。不要填写普通密码或两步验证密钥。"
+                } else {
+                    "已内置 imap.gmail.com:993 与 smtp.gmail.com:465，并支持 IMAP QUOTA 查容量。"
+                },
             )
             "qq" -> ImportGuide(
                 title = "QQ 邮箱 / Foxmail 授权码",
@@ -275,12 +279,12 @@ fun allImportGuideSections(): List<ImportGuide> = listOf(
     ),
     ImportGuide(
         title = "批量导入邮箱",
-        summary = "支持一行一个地址，也支持 Outlook / Hotmail 四段格式。",
+        summary = "支持粘贴、TXT、CSV 和 TSV。可指定邮箱列并保存本地模板。",
         steps = listOf(
-            "在「收件箱 → 批量导入邮箱」粘贴列表，点「识别并预览」。空行忽略，重复账号和格式错误会逐行标出。",
+            "粘贴或选文件后预览。点「列与服务商」选择邮箱列，企业域名可指定 Google Workspace。同组应用前检查列顺序，忽略密码与两步验证密钥。",
             "Outlook / Hotmail 四段格式为 邮箱----密码列----Client ID----刷新令牌。密码列会被忽略，令牌要与 Client ID 匹配。",
             "点「确认导入」。仅填地址的账号可先保存，再从导入结果选择「配置授权」。四段账号通过 Microsoft 验证后会尝试收件。",
-            "失败的行可单独「重试」，或者选择「只添加地址」后重新授权。未知域名请用「手动添加」选择服务商。",
+            "失败的行可单独「重试」，或者选择「只添加地址」后重新授权。仅添加地址后仍需在账号编辑页配置授权。",
         ),
     ),
     ImportGuide(

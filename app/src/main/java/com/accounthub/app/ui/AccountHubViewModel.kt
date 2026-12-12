@@ -22,9 +22,10 @@ import com.accounthub.app.domain.channel.ChannelSignIn
 import com.accounthub.app.domain.estimator.ModelRate
 import com.accounthub.app.domain.estimator.ResetDetector
 import com.accounthub.app.domain.estimator.TokenRunwayEstimator
+import com.accounthub.app.domain.mail.ImportOptions
 import com.accounthub.app.domain.mail.MailboxImportRow
 import com.accounthub.app.domain.mail.mailboxAddressKey
-import com.accounthub.app.domain.mail.parseMailboxImport
+import com.accounthub.app.domain.mail.previewImport
 import com.accounthub.app.domain.model.Account
 import com.accounthub.app.domain.model.AuthType
 import com.accounthub.app.domain.model.BillingProbe
@@ -96,6 +97,8 @@ internal data class MailboxImportOutcome(
     val needsAuthorization: Boolean = false,
     val needsClientId: Boolean = false,
     val canRetry: Boolean = false,
+    val skipped: Boolean = false,
+    val syncFailed: Boolean = false,
 )
 
 @androidx.compose.runtime.Immutable
@@ -622,10 +625,36 @@ class AccountHubViewModel internal constructor(
         return TotpGenerator.generate(secret, nowSeconds)
     }
 
-    internal suspend fun previewMailboxImport(input: String): List<MailboxImportRow> =
+    internal suspend fun previewMailboxImport(input: String, options: ImportOptions): List<MailboxImportRow> =
         withContext(Dispatchers.Default) {
-            parseMailboxImport(input, app.repository.mailboxAddresses())
+            previewImport(input, app.repository.mailboxAddresses(), options)
         }
+
+    internal suspend fun addAddresses(rows: List<MailboxImportRow>): List<MailboxImportOutcome> {
+        val entries = rows.map { row ->
+            require(row.issue == null && row.refreshToken == null)
+            val address = requireNotNull(row.address)
+            val preset = presets.single { it.id == row.presetId && it.category == Category.EMAIL && it.mail != null }
+            val account = newAccount(preset, row.displayName.ifBlank { address }).copy(
+                customGroup = row.group,
+                customNote = row.note,
+            )
+            account to Credentials(username = address, oauthClientId = row.clientId)
+        }
+        val added = app.repository.addMailboxBatch(entries)
+        return entries.map { (account, creds) ->
+            if (account.id !in added) {
+                MailboxImportOutcome("已存在，跳过", skipped = true)
+            } else {
+                MailboxImportOutcome(
+                    if (account.presetId == "outlook") "待 Microsoft 授权" else "待配置应用专用密码或授权码",
+                    account,
+                    needsAuthorization = true,
+                    needsClientId = account.presetId == "outlook" && creds.oauthClientId == null,
+                )
+            }
+        }
+    }
 
     internal suspend fun importMailbox(row: MailboxImportRow): MailboxImportOutcome {
         require(row.issue == null)
@@ -634,7 +663,7 @@ class AccountHubViewModel internal constructor(
         val mail = preset?.mail
         if (preset == null || mail == null) return MailboxImportOutcome("此版本没有该邮箱的收件配置")
         if (mailboxAddressKey(address) in app.repository.mailboxAddresses()) {
-            return MailboxImportOutcome("已存在，跳过")
+            return MailboxImportOutcome("已存在，跳过", skipped = true)
         }
 
         val clientId = row.clientId
@@ -652,7 +681,7 @@ class AccountHubViewModel internal constructor(
         val account = newAccount(preset, address)
         val credentials = Credentials(username = address, oauthClientId = clientId, importedOutlookSession = imported)
         if (!app.repository.insertImportedMailbox(account, credentials)) {
-            return MailboxImportOutcome("已存在，跳过")
+            return MailboxImportOutcome("已存在，跳过", skipped = true)
         }
         if (imported == null) {
             val message = if (preset.id == "outlook") {
@@ -678,7 +707,7 @@ class AccountHubViewModel internal constructor(
                 MailboxImportOutcome("已导入，收件验证通过", account)
             },
             onFailure = {
-                MailboxImportOutcome("已保存授权，收件验证失败，可打开收件箱重试", account)
+                MailboxImportOutcome("已保存授权，收件验证失败，可打开收件箱重试", account, syncFailed = true)
             },
         )
     }

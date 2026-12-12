@@ -120,7 +120,7 @@ class UiFormattingAndCipherTest {
     fun allProvidersHaveOfficialBrandIcons() {
         val providersFile = java.io.File("src/main/assets/providers.json")
         val presets = com.accounthub.app.data.preset.ProviderPresetLoader.parse(providersFile.readText())
-        assertEquals(76, presets.size)
+        assertEquals(77, presets.size)
         presets.forEach { preset ->
             val asset = com.accounthub.app.ui.components.brandAssetFor(preset.id)
             when (asset) {

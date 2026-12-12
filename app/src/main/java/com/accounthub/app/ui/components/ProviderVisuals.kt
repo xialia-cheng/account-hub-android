@@ -46,7 +46,7 @@ private val brandIconCache = object : LruCache<String, ImageBitmap>(8 * 1024) {
 
 internal fun brandAssetFor(presetId: String): BrandAsset = when (presetId) {
     // Email
-    "gmail" -> BrandAsset.Vector(R.drawable.ic_brand_gmail, "ic_brand_gmail")
+    "gmail", "google_workspace" -> BrandAsset.Vector(R.drawable.ic_brand_gmail, "ic_brand_gmail")
     "outlook" -> BrandAsset.Png("microsoft-color.png")
     "qq" -> BrandAsset.Vector(R.drawable.ic_brand_qq, "ic_brand_qq")
     "netease-163", "netease-126", "netease-enterprise" -> BrandAsset.Vector(R.drawable.ic_brand_netease, "ic_brand_netease")

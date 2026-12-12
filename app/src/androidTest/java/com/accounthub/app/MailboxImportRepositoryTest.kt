@@ -23,6 +23,28 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MailboxImportRepositoryTest {
     @Test
+    fun batchDeduplicatesAcrossAliasesAndTransactions() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val repository = RoomAccountRepository(database)
+            val account = Account("a", "google_workspace", "Sales", Category.EMAIL, AuthType.IMAP_APP_PASSWORD)
+            val credentials = Credentials(username = "owner@example.test")
+            val batch = listOf(
+                account to credentials,
+                account.copy(id = "b") to Credentials(username = "OWNER@example.test"),
+                account.copy(id = "c") to Credentials(username = "other@example.test"),
+            )
+            assertEquals(setOf("a", "c"), repository.addMailboxBatch(batch))
+            assertEquals(emptySet<String>(), repository.addMailboxBatch(batch))
+            assertEquals(credentials, repository.credentials("a"))
+            assertNull(repository.credentials("b"))
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun simultaneousImportsKeepOneMailboxAndPreserveItsCredentials() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()

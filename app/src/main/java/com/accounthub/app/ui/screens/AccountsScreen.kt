@@ -933,7 +933,7 @@ private fun EmptyAccountsState(
             text = if (hasActiveFilter) {
                 "可以清空搜索词或切换分类查看全部账号。"
             } else {
-                "支持 75 个主流邮箱、AI 对话、编程 IDE 与 API 平台，凭证本地隔离保存。"
+                "可以单独添加账号，也可以从「收件箱」批量导入已有邮箱。凭证保存在本机。"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

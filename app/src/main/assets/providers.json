@@ -819,5 +819,16 @@
     "authType": "imap_app_password",
     "popularityRank": 76,
     "probe": "local"
+  },
+  {
+    "id": "google_workspace",
+    "name": "Google Workspace 企业邮箱",
+    "category": "email",
+    "authType": "imap_app_password",
+    "popularityRank": 77,
+    "mail": {
+      "imapHost": "imap.gmail.com",
+      "smtpHost": "smtp.gmail.com"
+    }
   }
 ]

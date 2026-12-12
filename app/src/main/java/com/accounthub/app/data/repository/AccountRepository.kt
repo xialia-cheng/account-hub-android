@@ -114,6 +114,19 @@ internal class RoomAccountRepository(
         }
     }
 
+    suspend fun addMailboxBatch(entries: List<Pair<Account, Credentials>>): Set<String> = database.withTransaction {
+        val known = mailboxAddresses().toMutableSet()
+        buildSet {
+            for ((account, credentials) in entries) {
+                require(account.category == Category.EMAIL)
+                if (known.add(requireNotNull(mailboxAddressKey(credentials.username)))) {
+                    save(account, credentials)
+                    add(account.id)
+                }
+            }
+        }
+    }
+
     suspend fun insertImportedMailbox(account: Account, credentials: Credentials): Boolean {
         require(account.category == Category.EMAIL)
         val address = requireNotNull(mailboxAddressKey(credentials.username))

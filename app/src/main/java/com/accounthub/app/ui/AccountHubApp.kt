@@ -326,7 +326,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                         id = "act_bulk_email",
                         label = "批量导入邮箱",
                         icon = androidx.compose.material.icons.Icons.Rounded.MailOutline,
-                        onClick = { showBulkEmailImport = true },
+                        onClick = { showMailboxImport = true },
                     ),
                 )
                 add(
@@ -386,7 +386,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
                         id = "mail_bulk_import",
-                        label = "批量导入邮箱",
+                        label = "自定义邮件服务器导入",
                         icon = androidx.compose.material.icons.Icons.Rounded.MailOutline,
                         onClick = { showBulkEmailImport = true },
                     ),
@@ -669,6 +669,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
         if (showMailboxImport) {
             MailboxImportSheet(
                 onPreview = hub::previewMailboxImport,
+                providers = hub.presets.filter { it.mail != null }.associate { it.id to it.name },
+                onBatch = hub::addAddresses,
                 onImport = hub::importMailbox,
                 onOpenInbox = { account ->
                     hub.navigate(HubDestination.INBOX, account.id)
