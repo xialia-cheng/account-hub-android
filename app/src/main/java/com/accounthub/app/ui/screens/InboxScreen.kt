@@ -173,6 +173,8 @@ fun InboxScreen(
     onCopyText: (String, String, Boolean) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
+    configs: Map<String, com.accounthub.app.domain.mail.EffectiveMailConfig> = emptyMap(),
+    onTools: () -> Unit = {},
     externalSelectedAccountId: String? = null,
     onSelectedAccountChange: ((String?) -> Unit)? = null,
 ) {
@@ -197,25 +199,29 @@ fun InboxScreen(
 
     var searchQuery by rememberSaveable(selectedAccountId) { mutableStateOf("") }
     var searchVisible by rememberSaveable(selectedAccountId) { mutableStateOf(false) }
+    var days by rememberSaveable(selectedAccountId) { mutableStateOf(0) }
     var unreadOnly by rememberSaveable(selectedAccountId) { mutableStateOf(false) }
     var mailboxMenu by remember(selectedAccountId) { mutableStateOf(false) }
 
     var pendingDelete by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
     val selectedAccount = emailAccounts.firstOrNull { it.id == selectedAccountId }
-    val selectedPreset = selectedAccount?.let { presetsById[it.presetId] }
+    val config = configs[selectedAccountId]
+    val selectedPreset = selectedAccount?.let { presetsById[it.presetId] }?.let { preset ->
+        config?.server?.let { preset.copy(mail = it) } ?: preset
+    }
     val currentMailbox = selectedAccountId?.let { mailboxStates[it] } ?: MailboxUiState()
     val isLoading = currentMailbox.loading
 
     fun refreshSelected(fullReload: Boolean = false) {
         val account = selectedAccount ?: return
-        if (selectedPreset?.mail == null) return
+        if (selectedPreset?.mail == null || config?.authorized == false) return
         onRefreshMailbox(account.id, fullReload)
     }
 
     fun checkCapacity() {
         val account = selectedAccount ?: return
-        if (selectedPreset?.mail == null) return
+        if (selectedPreset?.mail == null || config?.authorized == false) return
         onFetchCapacity(account.id)
     }
 
@@ -224,10 +230,10 @@ fun InboxScreen(
         onOpenMailDetail(account.id, header, forceReload)
     }
 
-    LaunchedEffect(selectedAccount?.id, selectedPreset?.mail != null, currentMailbox.loadedOnce) {
+    LaunchedEffect(selectedAccount?.id, selectedPreset?.mail != null, config?.authorized, currentMailbox.loadedOnce) {
         val account = selectedAccount ?: return@LaunchedEffect
         val existing = mailboxStates[account.id]
-        if (selectedPreset?.mail != null && existing?.loadedOnce != true && existing?.loading != true) {
+        if (config?.authorized != false && selectedPreset?.mail != null && existing?.loadedOnce != true && existing?.loading != true) {
             onRefreshMailbox(account.id, false)
         }
     }
@@ -268,10 +274,11 @@ fun InboxScreen(
     }
 
     val unreadCount = remember(currentMailbox.items) { currentMailbox.items.count(MailHeader::isUnread) }
-    val filteredItems = remember(currentMailbox.items, searchQuery, unreadOnly) {
+    val filteredItems = remember(currentMailbox.items, searchQuery, unreadOnly, days) {
         val q = searchQuery.trim()
         currentMailbox.items.filter { item ->
             (!unreadOnly || item.isUnread) &&
+                (days == 0 || (item.receivedAtEpochMs ?: 0L) >= System.currentTimeMillis() - days * 86400000L) &&
                 (q.isEmpty() || item.subject.contains(q, ignoreCase = true) || item.sender.contains(q, ignoreCase = true))
         }
     }
@@ -325,7 +332,7 @@ fun InboxScreen(
                             .padding(vertical = density.rowSpacing),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        val hasMailProtocol = selectedPreset?.mail != null
+                        val hasMailProtocol = selectedPreset?.mail != null && config?.authorized != false
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
                             val countLabel = "已加载 ${currentMailbox.items.size} 封"
                             val unreadLabel = if (unreadOnly) "仅未读 · $unreadCount" else "未读 $unreadCount"
@@ -395,6 +402,13 @@ fun InboxScreen(
                                                     },
                                                 )
                                             }
+                                            DropdownMenuItem(
+                                                text = { Text("邮箱工具箱") },
+                                                onClick = {
+                                                    mailboxMenu = false
+                                                    onTools()
+                                                },
+                                            )
                                             if (selectedAccount.authType == AuthType.OAUTH2) {
                                                 DropdownMenuItem(
                                                     text = { Text("OAuth 授权") },
@@ -442,9 +456,12 @@ fun InboxScreen(
                             }
                         }
                         if (!hasMailProtocol) {
-                            Text("请通过网页邮箱收信。", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = onTools) {
+                                Text(if (config?.server == null) "配置邮件服务器" else "尚未授权 · 打开邮箱工具箱")
+                            }
                         }
-                        if (searchVisible && hasMailProtocol) {
+                        if ((searchVisible || days != 0) && hasMailProtocol) {
+                            ImportChoice("时间", mapOf(0 to "全部", 1 to "近 24 小时", 7 to "近 7 天", 30 to "近 30 天"), days) { days = it }
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
@@ -512,8 +529,8 @@ fun InboxScreen(
                 }
             }
 
-            if (selectedPreset?.mail != null) {
-                if (filteredItems.isEmpty() && !isLoading) {
+            if (selectedPreset?.mail != null && config?.authorized != false) {
+                if (filteredItems.isEmpty() && !isLoading && currentMailbox.error == null) {
                     item(key = "empty_mail_list", contentType = "mail_empty") {
                         Column(
                             modifier = Modifier
@@ -1104,9 +1121,16 @@ private fun MobileMailHtmlView(
     onMailto: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var webViewUnavailable by remember(detailKey) { mutableStateOf(false) }
+    var webViewUnavailable by remember { mutableStateOf(false) }
     if (webViewUnavailable) {
-        val fallbackBody = plainFallback.ifBlank { "系统 WebView 组件当前不可用，无法渲染 HTML 正文。" }
+        val fallbackBody = remember(rawHtml, plainFallback) {
+            plainFallback.ifBlank {
+                runCatching {
+                    android.text.Html.fromHtml(rawHtml.take(MAX_DISPLAY_PLAIN_CHARS), android.text.Html.FROM_HTML_MODE_COMPACT)
+                        .toString().trim()
+                }.getOrNull().orEmpty().ifBlank { "系统 WebView 组件当前不可用，无法渲染 HTML 正文。" }
+            }
+        }
         Column(
             modifier = modifier
                 .verticalScroll(rememberScrollState())
@@ -1177,6 +1201,12 @@ private fun MobileMailHtmlView(
                         }
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                            // Compose removes this AndroidView and destroys it in onRelease.
+                            webViewUnavailable = true
+                            return true
+                        }
+
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             if (request?.isForMainFrame == true && request.hasGesture()) {
                                 val url = request.url?.toString().orEmpty()
@@ -1236,6 +1266,7 @@ private fun MobileMailHtmlView(
         },
         update = { view ->
             val webView = view as? WebView ?: return@AndroidView
+            if (webViewUnavailable) return@AndroidView
             allowRemoteRef.set(showRemoteImages)
             openUrlRef.set(onOpenUrl)
             mailtoRef.set(onMailto)
@@ -1253,15 +1284,7 @@ private fun MobileMailHtmlView(
         },
         onRelease = { view ->
             val webView = view as? WebView ?: return@AndroidView
-            runCatching {
-                webView.setOnTouchListener(null)
-                webView.webViewClient = WebViewClient()
-                webView.stopLoading()
-                webView.loadUrl("about:blank")
-                webView.clearHistory()
-                webView.removeAllViews()
-                webView.destroy()
-            }
+            webView.destroy()
         },
     )
 }

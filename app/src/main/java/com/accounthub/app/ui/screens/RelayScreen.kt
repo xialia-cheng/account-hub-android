@@ -129,6 +129,8 @@ fun RelayScreen(
     state: AccountHubUiState,
     logs: List<RelayLog>,
     onToggleRelay: (Boolean, Int) -> Unit,
+    onVerifyUpstream: (String) -> Unit,
+    onDiscoverModels: (String) -> Unit,
     onReadRelayToken: suspend () -> String,
     onCheckHealth: suspend (Int) -> RelaySelfTestResult,
     onReadPoolStatus: () -> Map<String, com.accounthub.app.gateway.AccountScheduler.AccountRuntimeStatus>,
@@ -142,6 +144,21 @@ fun RelayScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberHubHaptics()
+    var verifyId by remember { mutableStateOf<String?>(null) }
+    state.allAccounts.firstOrNull { it.id == verifyId && it.relayEnabled }?.let { account ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { verifyId = null },
+            title = { Text("验证上游调用") },
+            text = { Text("将使用 ${account.title} 发送真实请求，可能消耗额度或产生费用。") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    verifyId = null
+                    onVerifyUpstream(account.id)
+                }) { Text("验证") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { verifyId = null }) { Text("取消") } },
+        )
+    }
     val runningPort = state.runningRelayPort
     val isRunning = runningPort != null
     val busy = state.relayProgress != null
@@ -363,7 +380,7 @@ fun RelayScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = if (allOk) "自检通过 · ${result.modelCount} 个模型" else "自检异常",
+                                    text = if (allOk) "本地接口正常 · ${result.modelCount} 个模型，未测试上游" else "自检异常",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = if (allOk) {
                                         MaterialTheme.colorScheme.onTertiaryContainer
@@ -461,6 +478,10 @@ fun RelayScreen(
                         )
                     } else {
                         relayAccounts.forEach { acc ->
+                            val last = logs.firstOrNull { it.accountId == acc.id }
+                            val channel = com.accounthub.app.domain.channel.Channel.of(acc.presetId)
+                            val step = state.channelSignIn[acc.id]
+                            val verification = (step as? com.accounthub.app.domain.channel.ChannelSignIn.Done)?.verification
                             val status = runtimeMap[acc.id]
                             val cooldownSec = ((status?.cooldownRemainingMs ?: 0L) + 999L) / 1000L
                             val inflight = status?.inflight ?: 0
@@ -476,7 +497,11 @@ fun RelayScreen(
                                     MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                                 else -> Triple(
-                                    "就绪",
+                                    when {
+                                        state.credentialPresence[acc.id] != true -> "待授权"
+                                        acc.id in state.probeErrors -> "探测异常"
+                                        else -> "空闲"
+                                    },
                                     MaterialTheme.colorScheme.tertiaryContainer,
                                     MaterialTheme.colorScheme.onTertiaryContainer,
                                 )
@@ -517,6 +542,23 @@ fun RelayScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
+                            }
+                            val evidence = when {
+                                step is com.accounthub.app.domain.channel.ChannelSignIn.Failed -> step.reason
+                                verification is com.accounthub.app.domain.channel.ChannelSignIn.Verification.Checking -> "正在验证"
+                                verification is com.accounthub.app.domain.channel.ChannelSignIn.Verification.Failed -> verification.reason
+                                verification is com.accounthub.app.domain.channel.ChannelSignIn.Verification.NeedsModel -> "请先选择模型"
+                                verification is com.accounthub.app.domain.channel.ChannelSignIn.Verification.Passed -> "上次调用验证通过"
+                                acc.id in state.probeErrors -> "上次探测失败"
+                                else -> "尚未验证调用"
+                            }
+                            Text(evidence, style = MaterialTheme.typography.bodySmall)
+                            if (last != null) Text("最近转发 ${formatLogTime(last.timestamp)} · HTTP ${last.statusCode}", style = MaterialTheme.typography.bodySmall.tabularNumbers)
+                            if (state.credentialPresence[acc.id] == true) {
+                                androidx.compose.material3.TextButton(
+                                    enabled = acc.id !in state.probingAccountIds && verification !is com.accounthub.app.domain.channel.ChannelSignIn.Verification.Checking,
+                                    onClick = { if (channel != null) verifyId = acc.id else onDiscoverModels(acc.id) },
+                                ) { Text(if (channel != null) "验证上游调用" else "刷新模型目录") }
                             }
                         }
                     }

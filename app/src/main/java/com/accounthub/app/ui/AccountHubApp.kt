@@ -106,9 +106,9 @@ fun AccountHubApp(hub: AccountHubViewModel) {
     val destination = navigation.destination
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
 
-    var showMailboxImport by remember { mutableStateOf(false) }
+    var showMailboxImport by hub.importing
     var showEditor by remember { mutableStateOf(false) }
-    var showBulkEmailImport by remember { mutableStateOf(false) }
+    var showTools by remember { mutableStateOf(false) }
     var showAllGuidesDialog by remember { mutableStateOf(false) }
     val selectedInboxAccountId = navigation.mailboxId
     var editingAccount by remember { mutableStateOf<Account?>(null) }
@@ -127,7 +127,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
         sensitiveFormWasOpen = showMailboxImport || showEditor
     }
     LaunchedEffect(Unit) {
-        if (restoredFormWasOpen) snackbarHostState.showSnackbar("表单已关闭，请重新输入未保存的内容")
+        if (restoredFormWasOpen && !showMailboxImport) snackbarHostState.showSnackbar("表单已关闭，请重新输入未保存的内容")
     }
     var pendingOAuthAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -331,6 +331,14 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 )
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
+                        id = "act_mail_tools",
+                        label = "邮箱工具箱",
+                        icon = androidx.compose.material.icons.Icons.Rounded.MailOutline,
+                        onClick = { showTools = true },
+                    ),
+                )
+                add(
+                    com.accounthub.app.ui.components.TopMenuEntry(
                         id = "act_guide",
                         label = "查看教程与错误提示",
                         icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.MenuBook,
@@ -386,9 +394,9 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 add(
                     com.accounthub.app.ui.components.TopMenuEntry(
                         id = "mail_bulk_import",
-                        label = "自定义邮件服务器导入",
+                        label = "邮箱工具箱",
                         icon = androidx.compose.material.icons.Icons.Rounded.MailOutline,
-                        onClick = { showBulkEmailImport = true },
+                        onClick = { showTools = true },
                     ),
                 )
                 add(
@@ -548,6 +556,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             onOpenMailbox = { account ->
                                 hub.navigate(HubDestination.INBOX, account.id)
                             },
+                            onMove = hub::moveAccounts,
+                            onRefreshEmail = { hub.refreshMailbox(it) },
                             onCopyEmail = { email -> copyToClipboard("邮箱地址", email, sensitive = false) },
                         )
 
@@ -556,6 +566,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                             presetsById = presetsById,
                             mailboxStates = mailboxStates,
                             mailDetailState = mailDetailState,
+                            configs = state.mailConfigs,
+                            onTools = { showTools = true },
                             onImportMailboxes = { showMailboxImport = true },
                             onRefreshMailbox = hub::refreshMailbox,
                             onFetchCapacity = hub::fetchMailCapacity,
@@ -589,6 +601,8 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                                 state = state,
                                 logs = logs,
                                 onToggleRelay = hub::setRelay,
+                                onVerifyUpstream = hub::verifySavedChannel,
+                                onDiscoverModels = { hub.probe(it, true) },
                                 onReadRelayToken = hub::relayToken,
                                 onCheckHealth = hub::checkRelayHealth,
                                 onReadPoolStatus = hub::relaySchedulerSnapshot,
@@ -668,37 +682,55 @@ fun AccountHubApp(hub: AccountHubViewModel) {
 
         if (showMailboxImport) {
             MailboxImportSheet(
+                session = hub.session(),
+                updateDetails = hub::updateMailboxDetails,
+                lookup = { hub.detectEmailDomainMx(listOf(it))[it] },
                 onPreview = hub::previewMailboxImport,
                 providers = hub.presets.filter { it.mail != null }.associate { it.id to it.name },
                 onBatch = hub::addAddresses,
                 onImport = hub::importMailbox,
                 onOpenInbox = { account ->
                     hub.navigate(HubDestination.INBOX, account.id)
-                    showMailboxImport = false
+                    hub.closeImport()
                 },
                 onSetAuthorization = { account, needsClientId ->
                     hub.navigate(HubDestination.INBOX, account.id)
-                    showMailboxImport = false
+                    hub.closeImport()
                     if (account.authType != com.accounthub.app.domain.model.AuthType.OAUTH2 || needsClientId) {
                         editingAccount = account
                         showEditor = true
                     }
                 },
                 onManualAdd = {
-                    showMailboxImport = false
+                    hub.closeImport()
                     openAccountPicker()
                 },
-                onDismiss = { showMailboxImport = false },
+                onDismiss = { hub.closeImport() },
             )
         }
 
-        if (showBulkEmailImport) {
-            com.accounthub.app.ui.screens.BulkEmailImportSheet(
-                presets = hub.presets,
-                existingAccounts = state.allAccounts,
-                onDetectMx = hub::detectEmailDomainMx,
-                onConfirmImport = hub::importBulkEmails,
-                onDismiss = { showBulkEmailImport = false },
+        if (showTools) {
+            com.accounthub.app.ui.screens.HubTools(
+                state,
+                close = { showTools = false },
+                open = { account ->
+                    showTools = false
+                    if (account.category == com.accounthub.app.domain.model.Category.EMAIL) {
+                        hub.navigate(HubDestination.INBOX, account.id)
+                    } else {
+                        totpAccount = account
+                    }
+                },
+                configure = { account ->
+                    showTools = false
+                    editingAccount = account
+                    showEditor = true
+                },
+                diagnose = hub::diagnoseMailbox,
+                importMail = {
+                    showTools = false
+                    showMailboxImport = true
+                },
             )
         }
 
@@ -733,6 +765,7 @@ fun AccountHubApp(hub: AccountHubViewModel) {
                 onChannelVerify = hub::verifySavedChannel,
                 onChannelCode = hub::submitChannelCode,
                 onChannelToken = hub::submitChannelToken,
+                existingMail = state.mailConfigs[editingAccount?.id],
                 onChannelRegion = hub::setChannelRegion,
                 onLoadChannelRegion = hub::loadChannelRegion,
                 onChannelCancel = hub::cancelChannelSignIn,

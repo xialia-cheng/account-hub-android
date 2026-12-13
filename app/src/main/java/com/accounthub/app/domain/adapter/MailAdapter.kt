@@ -355,6 +355,13 @@ class MailAdapter {
             }
         }
 
+    suspend fun checkSmtp(preset: MailPreset, credentials: Credentials, token: String?) = runInterruptible(Dispatchers.IO) {
+        val protocol = if (preset.smtpStartTls) "smtp" else "smtps"
+        session(protocol, token != null).getTransport(protocol).use {
+            it.connect(preset.smtpHost, preset.smtpPort, requireNotNull(credentials.username), requireNotNull(token ?: credentials.password))
+        }
+    }
+
     suspend fun send(
         preset: MailPreset,
         credentials: Credentials,

@@ -38,6 +38,8 @@ internal data class AccountEntity(
     val quotasJson: String,
     val upstreamRoutesJson: String,
     val customBillingProbeJson: String?,
+    @androidx.room.ColumnInfo(defaultValue = "0") val createdAt: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val lastUsedAt: Long = 0,
 ) {
     override fun toString(): String = "AccountEntity(id=$id)"
 }
@@ -69,6 +71,12 @@ internal interface AccountDao {
 
     @Query("SELECT * FROM accounts WHERE relayEnabled = 1 ORDER BY popularityRank, id")
     suspend fun relayAccounts(): List<AccountEntity>
+
+    @Query("UPDATE accounts SET lastUsedAt = :time WHERE id = :id AND lastUsedAt < :time")
+    suspend fun touch(id: String, time: Long)
+
+    @Query("UPDATE accounts SET customGroup = :name WHERE id IN (:ids)")
+    suspend fun move(ids: List<String>, name: String)
 
     @Upsert
     suspend fun upsert(account: AccountEntity)
@@ -103,9 +111,9 @@ internal interface RequestLogDao {
 
 @Database(
     entities = [AccountEntity::class, RequestLogEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
 )
 internal abstract class AppDatabase : RoomDatabase() {
     abstract fun accounts(): AccountDao

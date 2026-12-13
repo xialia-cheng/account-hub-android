@@ -44,8 +44,8 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
     private val refreshLocks = ConcurrentHashMap<String, Mutex>()
 
     suspend fun authorizationIntent(accountId: String, configuration: OAuthConfiguration): Intent {
-        val credentials = repository.credentials(accountId) ?: error("Account missing")
-        val clientId = credentials.oauthClientId?.takeIf(String::isNotBlank) ?: error("Configure an OAuth client ID")
+        val credentials = repository.credentials(accountId) ?: error("账号不存在")
+        val clientId = credentials.oauthClientId?.takeIf(String::isNotBlank) ?: error("请先填写 OAuth 客户端 ID")
         val request = AuthorizationRequest.Builder(
             AuthorizationServiceConfiguration(
                 httpsUri(configuration.authorizationEndpoint),
@@ -65,12 +65,12 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
     suspend fun finish(accountId: String, result: Intent) {
         val expectedState = (pending.remove(accountId) ?: pendingPrefs.getString(accountId, null))
             .also { pendingPrefs.edit().remove(accountId).apply() }
-            ?: error("Start the sign-in again")
+            ?: error("请重新发起登录")
         val response = AuthorizationResponse.fromIntent(result)
             ?: throw (AuthorizationException.fromIntent(result) ?: IllegalStateException("Sign-in was cancelled"))
         require(response.state == expectedState) { "Authorization state mismatch" }
         refreshLocks.getOrPut(accountId) { Mutex() }.withLock {
-            val before = repository.credentials(accountId) ?: error("Account missing")
+            val before = repository.credentials(accountId) ?: error("账号不存在")
             require(response.request.clientId == before.oauthClientId) { "OAuth client ID changed" }
             val state = AuthState(response, null)
             suspendCancellableCoroutine { continuation ->
@@ -79,7 +79,7 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
                         state.update(token, null)
                         continuation.resume(Unit)
                     } else {
-                        continuation.resumeWithException(error ?: IllegalStateException("Token exchange failed"))
+                        continuation.resumeWithException(error ?: IllegalStateException("授权码交换失败，请重新登录"))
                     }
                 }
             }
@@ -93,7 +93,7 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
     }
 
     suspend fun accessToken(accountId: String): String = refreshLocks.getOrPut(accountId) { Mutex() }.withLock {
-        val (account, before) = repository.findWithCredentials(accountId) ?: error("Account missing")
+        val (account, before) = repository.findWithCredentials(accountId) ?: error("账号不存在")
         val imported = before.importedOutlookSession
         if (before.oauthState == null && account.category == Category.EMAIL && account.presetId == "outlook" && imported != null) {
             if (imported.expiresAt?.let { it > System.currentTimeMillis() + 60_000 } == true) {
@@ -115,7 +115,7 @@ class AuthAdapter(context: Context, private val repository: AccountRepository) {
                 if (token != null && error == null) {
                     continuation.resume(token)
                 } else {
-                    continuation.resumeWithException(error ?: IllegalStateException("OAuth token unavailable"))
+                    continuation.resumeWithException(error ?: IllegalStateException("无法获取 OAuth 令牌，请重新授权"))
                 }
             }
         }

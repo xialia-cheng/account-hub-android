@@ -63,6 +63,22 @@ fun ChannelSignInSection(
     onCancel: () -> Unit,
     onCopyText: (String, String) -> Unit,
 ) {
+    var confirm by remember(channel, region, step) { mutableStateOf<String?>(null) }
+    confirm?.let { action ->
+        val verify = action == "verify"
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(if (verify) "验证调用" else "切换区域") },
+            text = { Text(if (verify) "将向上游发送真实请求，可能消耗额度或产生费用。" else "将清除当前登录凭证和模型缓存，切换后需要重新登录。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    if (verify) onVerify() else onSetRegion(action.ifEmpty { null })
+                }) { Text("继续") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
+        )
+    }
     var codeInput by remember(step) { mutableStateOf("") }
     var tokenInput by remember(step) { mutableStateOf("") }
 
@@ -107,7 +123,11 @@ fun ChannelSignInSection(
                 (listOf(null) + channel.upstream.regionBases.keys).forEach { option ->
                     FilterChip(
                         selected = region == option,
-                        onClick = { if (region != option) onSetRegion(option) },
+                        onClick = {
+                            if (region != option) {
+                                if (signedIn) confirm = option.orEmpty() else onSetRegion(option)
+                            }
+                        },
                         label = { Text(option?.let(::regionLabel) ?: "默认区") },
                     )
                 }
@@ -127,6 +147,7 @@ fun ChannelSignInSection(
                 }
                 if (step is ChannelSignIn.Done) {
                     val detail = when (val verification = step.verification) {
+                        ChannelSignIn.Verification.Pending -> "凭证已保存，尚未验证调用"
                         ChannelSignIn.Verification.NeedsModel -> "凭证已保存，配置模型后可验证"
                         ChannelSignIn.Verification.Checking -> "凭证已保存，正在验证调用"
                         ChannelSignIn.Verification.Passed -> "调用验证通过"
@@ -135,7 +156,7 @@ fun ChannelSignInSection(
                     CopyableAccountText("调用验证结果", detail, onCopyText)
                 }
                 if (signedIn && (step as? ChannelSignIn.Done)?.verification != ChannelSignIn.Verification.Checking) {
-                    TextButton(onClick = onVerify) { Text("验证调用") }
+                    TextButton(onClick = { confirm = "verify" }) { Text("验证调用") }
                 }
                 OutlinedButton(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))

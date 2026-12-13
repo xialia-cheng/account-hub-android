@@ -153,6 +153,13 @@ fun SettingsScreen(
                     }
                 }
                 HorizontalDivider(thickness = androidx.compose.ui.unit.Dp.Hairline)
+                val activity = androidx.activity.compose.LocalActivity.current as? com.accounthub.app.ui.MainActivity
+                if (activity != null) {
+                    androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("禁止截屏与录屏", Modifier.weight(1f))
+                        androidx.compose.material3.Switch(activity.protectedScreen, activity::protectScreen)
+                    }
+                }
                 HubDisclosureRow("字号", fontScale.displayLabel(), fontsOpen) { fontsOpen = !fontsOpen }
                 if (fontsOpen) {
                     HubSegmentedControl(

@@ -91,6 +91,8 @@ data class Account(
     val customGroup: String = "",
     val popularityRank: Int = Int.MAX_VALUE,
     val lastCheckedAt: Long = 0,
+    val createdAt: Long = 0,
+    val lastUsedAt: Long = 0,
     val relayEnabled: Boolean = false,
     val poolIds: Set<String> = setOf("default"),
     val enabledRoutes: Set<RelayRoute> = emptySet(),

@@ -53,6 +53,9 @@ import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class CompactUiSmokeTest {
+    private val waitMultiplier = InstrumentationRegistry.getArguments().getString("uiWaitMultiplier")
+        ?.toLongOrNull()?.coerceIn(1L, 8L) ?: 1L
+
     @Test
     fun primaryNavigationAndDisclosuresStayReachableInAllFontSizes() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -164,7 +167,7 @@ class CompactUiSmokeTest {
         ParcelFileDescriptor.AutoCloseInputStream(executeShellCommand(command)).bufferedReader().use { it.readText().trim() }
 
     private fun UiAutomation.awaitKeyboard(): Rect {
-        val deadline = SystemClock.uptimeMillis() + 10_000
+        val deadline = SystemClock.uptimeMillis() + 10_000 * waitMultiplier
         do {
             val keyboard = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
             if (keyboard != null) {
@@ -274,7 +277,7 @@ class CompactUiSmokeTest {
                             emptyMailbox.id,
                             headers.first(),
                             loading = false,
-                            detail = if (useHtml.value) mail.copy(htmlBody = "<p>深色邮件阅读场景</p>") else mail,
+                            detail = if (useHtml.value) mail.copy(plainText = "", htmlBody = "<p>深色邮件阅读场景</p>") else mail,
                         )
                     } else {
                         null
@@ -335,7 +338,7 @@ class CompactUiSmokeTest {
                 }
                 return
             }
-            val sizes = listOf(320, 360, 412)
+            val sizes = listOf(320, 360, 393, 412, 430)
             val layouts = sizes.flatMap { width ->
                 FontScale.entries.flatMap { font -> listOf(1f, 1.3f).map { LayoutCase(width, font, it) } }
             } + LayoutCase(320, FontScale.LARGE, 2f)
@@ -365,7 +368,7 @@ class CompactUiSmokeTest {
                 }
                 assertTrue("Touch target height in $layout", themeRow.height() >= (48 * density).roundToInt() - 1)
                 assertTrue("Right aligned disclosure rows in $layout", abs(themeRow.right - fontRow.right) <= 1)
-                assertTrue("Right aligned disclosure values in $layout", abs(themeValue.right - fontValue.right) <= 1)
+                assertTrue("Right aligned disclosure values in $layout: $themeValue vs $fontValue", abs(themeValue.right - fontValue.right) <= 1)
                 assertTrue("Disclosure reserves its chevron in $layout", themeRow.right > themeValue.right)
                 assertTrue("Inbox row/actions overlap in $layout", !Rect.intersects(count, search) && !Rect.intersects(unread, search))
                 assertTrue("Inbox actions must stay ordered in $layout", search.right <= menu.left)
@@ -402,13 +405,18 @@ class CompactUiSmokeTest {
     }
 
     private fun UiAutomation.snapshotBounds(fixture: String, vararg keys: String): Map<String, Rect> {
-        val deadline = SystemClock.uptimeMillis() + 15_000
+        val deadline = SystemClock.uptimeMillis() + 15_000 * waitMultiplier
         do {
             val root = rootInActiveWindow
             if (root != null && findUi(root, fixture, matchPart = false) { true }) {
+                // A new fixture tag may arrive before the accessibility bounds for its children.
+                waitForIdle(350, 15_000 * waitMultiplier)
+                if (android.os.Build.VERSION.SDK_INT >= 33) clearCache()
+                val settled = rootInActiveWindow ?: continue
+                if (!findUi(settled, fixture, matchPart = false) { true }) continue
                 val measured = mutableMapOf<String, Rect>()
                 for (key in keys) {
-                    findUi(root, key, matchPart = false) { node ->
+                    findUi(settled, key, matchPart = false) { node ->
                         val rect = Rect()
                         node.getBoundsInScreen(rect)
                         if (!rect.isEmpty) measured[key] = rect
@@ -449,7 +457,7 @@ class CompactUiSmokeTest {
         matchPart: Boolean = true,
         action: (AccessibilityNodeInfo) -> Boolean,
     ) {
-        val deadline = SystemClock.uptimeMillis() + 15_000
+        val deadline = SystemClock.uptimeMillis() + 15_000 * waitMultiplier
         do {
             val root = rootInActiveWindow
             if (root != null && findUi(root, label, matchPart, action)) return

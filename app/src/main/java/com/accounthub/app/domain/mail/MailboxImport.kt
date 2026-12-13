@@ -16,6 +16,7 @@ internal data class MailboxImportRow(
     val note: String = "",
     val shape: LayoutKey? = null,
     val template: String? = null,
+    val server: com.accounthub.app.data.preset.MailPreset? = null,
     val candidates: Map<Int, String> = emptyMap(),
 ) {
     override fun toString(): String = "MailboxImportRow(line=$line)"

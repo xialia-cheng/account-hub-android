@@ -1,6 +1,6 @@
 # 账号中枢 · Account Hub Android
 
-Android 原生个人账号台账与 Pocket Relay 本地 API 网关。包名为 `com.accounthub.app`，最低 Android 8.0（API 26），构建使用 Android SDK 35 和 JDK 17。首页目前是启动和状态渲染占位，产品界面由 Gemini 根据交接文档实现。
+Android 原生个人账号台账与 Pocket Relay 本地 API 网关。包名为 `com.accounthub.app`，最低 Android 8.0（API 26），构建使用 Android SDK 35 和 JDK 17。使用说明见[导入与配置教程](docs/IMPORT_GUIDE.md)。
 
 ## 构建
 

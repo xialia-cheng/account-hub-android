@@ -61,6 +61,7 @@ data class UpdateReleaseInfo(
     val assetApiUrl: String = "",
     val apkSizeBytes: Long,
     val htmlUrl: String,
+    val sha256: String? = null,
 )
 
 @Immutable
@@ -136,7 +137,10 @@ internal fun parseLatestReleaseJson(rawJson: String): UpdateReleaseInfo? {
     val apkSize = (apkAsset["size"] as? JsonPrimitive)?.longOrNull ?: 0L
     if (apkName.isBlank() || downloadUrl.isBlank()) return null
 
+    val digest = (apkAsset["digest"] as? JsonPrimitive)?.contentOrNull
+    if (digest != null && !Regex("sha256:[0-9a-fA-F]{64}").matches(digest)) return null
     return UpdateReleaseInfo(
+        sha256 = digest?.substringAfter(':'),
         tagName = tagName,
         versionCode = versionCode,
         title = title,
@@ -221,7 +225,7 @@ object AppUpdater {
         val safeName = release.apkName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val targetFile = File(updatesDir, safeName)
         if (targetFile.isFile && release.apkSizeBytes > 0L && targetFile.length() == release.apkSizeBytes) {
-            if (verifyApkPackage(context, targetFile)) {
+            if (verifyApkPackage(context, targetFile, release)) {
                 onProgress(release.apkSizeBytes, release.apkSizeBytes)
                 return@withContext targetFile
             }
@@ -309,7 +313,7 @@ object AppUpdater {
                 error("下载的安装包不完整（${partFile.length()} / ${release.apkSizeBytes} 字节）")
             }
             check(partFile.length() > 0L) { "下载的安装包为空文件" }
-            check(verifyApkPackage(context, partFile)) { "安装包校验失败（包名不匹配或文件已损坏）" }
+            check(verifyApkPackage(context, partFile, release)) { "安装包校验失败（请检查版本、包名、签名及文件完整性）" }
 
             if (!partFile.renameTo(targetFile)) {
                 try {
@@ -392,7 +396,7 @@ object AppUpdater {
         onProgress(downloaded, if (totalBytes > 0L) totalBytes else downloaded)
     }
 
-    private fun verifyApkPackage(context: Context, apkFile: File): Boolean = runCatching {
+    private fun verifyApkPackage(context: Context, apkFile: File, release: UpdateReleaseInfo): Boolean = runCatching {
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -407,6 +411,19 @@ object AppUpdater {
             pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
         }
         if (archiveInfo?.packageName != context.packageName) return@runCatching false
+        if (androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(archiveInfo) != release.versionCode.toLong()) return@runCatching false
+        release.sha256?.let { expected ->
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            apkFile.inputStream().use { input ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val size = input.read(buffer)
+                    if (size < 0) break
+                    digest.update(buffer, 0, size)
+                }
+            }
+            if (!digest.digest().joinToString("") { "%02x".format(it) }.equals(expected, true)) return@runCatching false
+        }
 
         val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))

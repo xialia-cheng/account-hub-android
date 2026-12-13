@@ -51,7 +51,7 @@ internal fun HubDisclosureRow(
             horizontalArrangement = Arrangement.spacedBy(gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(label, style = labelStyle, modifier = Modifier.testTag("disclosure-label:$label"))
                 if (!inlineValue && value != null) {
                     Text(

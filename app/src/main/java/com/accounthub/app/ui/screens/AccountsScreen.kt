@@ -115,6 +115,8 @@ fun AccountsScreen(
     onOpenConsole: (String) -> Unit,
     onOpenMailbox: (Account) -> Unit,
     onCopyEmail: (String) -> Unit,
+    onMove: (Set<String>, String) -> Unit = { _, _ -> },
+    onRefreshEmail: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val density = LocalHubDensity.current
@@ -123,17 +125,47 @@ fun AccountsScreen(
     var groupingMenu by remember { mutableStateOf(false) }
     val isSegmentedGroups = state.groupBy != GroupBy.NONE
 
-    val groupedAccounts = remember(state.accounts, state.groupBy) {
+    var filter by rememberSaveable { mutableStateOf("全部") }
+    var order by rememberSaveable { mutableStateOf("默认") }
+    var multi by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var action by remember { mutableStateOf("") }
+    var groupName by remember { mutableStateOf("") }
+    val visible = remember(state, filter, order) { state.organize(filter, order) }
+    val chosen = visible.filter { it.id in selected }
+    if (action.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { action = "" },
+            title = { Text("$action · ${chosen.size} 个账号") },
+            text = {
+                if (action == "删除") {
+                    Text("将删除所选账号和本机凭证，此操作无法撤销。")
+                } else {
+                    androidx.compose.material3.OutlinedTextField(groupName, { groupName = it }, label = { Text("分组名称（留空移出分组）") })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (action == "删除") chosen.forEach(onDeleteAccount) else onMove(chosen.map { it.id }.toSet(), groupName)
+                    action = ""
+                    selected = emptySet()
+                    multi = false
+                }) { Text("确认$action") }
+            },
+            dismissButton = { TextButton(onClick = { action = "" }) { Text("取消") } },
+        )
+    }
+    val groupedAccounts = remember(visible, state.groupBy) {
         when (state.groupBy) {
-            GroupBy.NONE -> listOf("" to state.accounts)
+            GroupBy.NONE -> listOf("" to visible)
             GroupBy.TIER ->
-                state.accounts
+                visible
                     .groupBy { it.planTier.ifBlank { "未设等级" } }
                     .entries
                     .sortedBy { it.key == "未设等级" }
                     .map { it.key to it.value }
             GroupBy.CUSTOM_GROUP ->
-                state.accounts
+                visible
                     .groupBy { it.customGroup.ifBlank { "未分组" } }
                     .entries
                     .sortedBy { it.key == "未分组" }
@@ -141,7 +173,7 @@ fun AccountsScreen(
         }
     }
 
-    val hasActiveFilter = state.categoryFilter != null ||
+    val hasActiveFilter = filter != "全部" || state.categoryFilter != null ||
         state.providerFilter != null ||
         state.relayOnlyFilter ||
         state.customGroupFilter != null ||
@@ -221,13 +253,36 @@ fun AccountsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val count = if (hasActiveFilter) "${state.accounts.size} / ${state.allAccounts.size} 个账号" else "${state.accounts.size} 个账号"
+                val count = if (hasActiveFilter) "${visible.size} / ${state.allAccounts.size} 个账号" else "${visible.size} 个账号"
                 Text(
                     count,
                     style = MaterialTheme.typography.labelLarge.tabularNumbers,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    TextButton(onClick = { open = true }) { Text(if (filter == "全部") "筛选" else filter) }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        DropdownMenuItem(text = { Text(if (multi) "退出多选" else "多选账号") }, onClick = {
+                            multi = !multi
+                            selected = emptySet()
+                            open = false
+                        })
+                        listOf("全部", "正常", "待配置", "待授权", "待验证", "异常", "即将到期").forEach { value ->
+                            DropdownMenuItem(text = { Text(value) }, onClick = {
+                                filter = value
+                                open = false
+                            })
+                        }
+                        listOf("默认", "最近使用", "最近添加", "名称", "分组", "到期时间").forEach { value ->
+                            DropdownMenuItem(text = { Text("排序 · $value" + if (order == value) " ✓" else "") }, onClick = {
+                                order = value
+                                open = false
+                            })
+                        }
+                    }
+                }
                 Box {
                     TextButton(onClick = { groupingMenu = true }) { Text(state.groupBy.displayLabel()) }
                     DropdownMenu(expanded = groupingMenu, onDismissRequest = { groupingMenu = false }) {
@@ -250,11 +305,33 @@ fun AccountsScreen(
             }
         }
 
-        if (state.accounts.isEmpty()) {
+        if (multi) {
+            item("bulk_actions") {
+                androidx.compose.foundation.layout.FlowRow {
+                    TextButton(onClick = { selected = if (chosen.size == visible.size) emptySet() else visible.map { it.id }.toSet() }) { Text("全选 · ${chosen.size}") }
+                    TextButton(enabled = chosen.isNotEmpty(), onClick = {
+                        groupName = ""
+                        action = "移动分组"
+                    }) { Text("移动分组") }
+                    TextButton(enabled = chosen.any { state.mailConfigs[it.id]?.authorized == true }, onClick = {
+                        chosen.filter { state.mailConfigs[it.id]?.authorized == true }.forEach { onRefreshEmail(it.id) }
+                    }) { Text("刷新邮箱") }
+                    TextButton(enabled = chosen.isNotEmpty(), onClick = { action = "删除" }) { Text("删除") }
+                    TextButton(onClick = {
+                        multi = false
+                        selected = emptySet()
+                    }) { Text("完成") }
+                }
+            }
+        }
+        if (visible.isEmpty()) {
             item(key = "empty_state", contentType = "empty_state") {
                 EmptyAccountsState(
                     hasActiveFilter = hasActiveFilter,
-                    onClearFilters = onClearFilters,
+                    onClearFilters = {
+                        filter = "全部"
+                        onClearFilters()
+                    },
                     onAddAccount = onAddAccount,
                     onOpenImportGuide = onOpenImportGuide,
                 )
@@ -294,7 +371,16 @@ fun AccountsScreen(
                     key = { _, item -> item.id },
                     contentType = { _, _ -> "account_card" },
                 ) { _, account ->
+                    if (multi) {
+                        androidx.compose.material3.FilterChip(
+                            selected = account.id in selected,
+                            onClick = { selected = if (account.id in selected) selected - account.id else selected + account.id },
+                            label = { Text(if (account.id in selected) "已选择" else "选择此账号") },
+                        )
+                    }
                     AccountCard(
+                        mailStatus = state.mailStatus(account.id),
+                        customServer = state.mailConfigs[account.id]?.server != null,
                         account = account,
                         preset = presetsById[account.presetId],
                         probeResult = state.quotaResults[account.id],
@@ -322,7 +408,7 @@ fun AccountsScreen(
                         onEstimateBalance = { onEstimateBalance(account) },
                         onOpenConsole = onOpenConsole,
                         onOpenMailbox = { onOpenMailbox(account) },
-                        onCopyEmail = { onCopyEmail(account.title) },
+                        onCopyEmail = { onCopyEmail(state.mailConfigs[account.id]?.username ?: account.title) },
                         modifier = Modifier.animateItem(
                             fadeInSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
                             placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
@@ -361,6 +447,8 @@ fun AccountsScreen(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun AccountCard(
+    mailStatus: com.accounthub.app.domain.mail.MailStatus?,
+    customServer: Boolean,
     account: Account,
     preset: ProviderPreset?,
     probeResult: QuotaProbeResult?,
@@ -407,12 +495,12 @@ private fun AccountCard(
                 AuthType.OAUTH2,
             )
         )
-    val emailProtocolReady = isEmailAccount && hasCredentials && preset?.mail != null
+    val emailProtocolReady = isEmailAccount && (mailStatus != null || hasCredentials && preset?.mail != null)
     var expanded by rememberSaveable(account.id) { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     val balances = probeResult?.balances.orEmpty()
     val evidence = probeResult?.routeEvidence.orEmpty()
-    val supportsInbox = isEmailAccount && preset?.mail != null
+    val supportsInbox = isEmailAccount && (customServer || preset?.mail != null) && (hasCredentials || account.authType == AuthType.OAUTH2)
     val supportsModelRead = canDiscoverModels && (channel != null || account.billingProbeType != BillingProbe.AUTO)
     val supportsTotp = account.authType == AuthType.WEB_TOTP && hasCredentials && !isChannelAccount
     val consoleUrl = preset?.consoleUrl.orEmpty()
@@ -453,7 +541,7 @@ private fun AccountCard(
                 else -> add("已保存凭证")
             }
         }
-        if (emailProtocolReady) add(if (account.authType == AuthType.OAUTH2) "OAuth 已配置" else "IMAP 已配置")
+        if (emailProtocolReady) add(mailStatus?.label ?: "待验证")
         if (account.relayEnabled) add("反代 · ${account.enabledRoutes.joinToString("/") { it.displayLabel() }.ifBlank { "未选协议" }}")
         if (probeError != null) {
             add("检查失败")
@@ -580,7 +668,7 @@ private fun AccountCard(
                     }
                     if (emailProtocolReady) {
                         MetaPill(
-                            text = if (account.authType == AuthType.OAUTH2) "OAuth 已配置" else "IMAP / SMTP 已配置",
+                            text = mailStatus?.label ?: "待验证",
                             container = MaterialTheme.colorScheme.secondaryContainer,
                             content = MaterialTheme.colorScheme.onSecondaryContainer,
                         )

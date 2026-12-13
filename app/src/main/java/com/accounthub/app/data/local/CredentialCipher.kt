@@ -145,12 +145,16 @@ internal fun mergeCredentials(existing: Credentials?, incoming: Credentials): Cr
     if (existing == null) {
         incoming
     } else {
+        val changedUser = incoming.username != null && !incoming.username.equals(existing.username, true)
+        val changedServer = incoming.customMail != null && incoming.customMail != existing.customMail
+        val changedClient = incoming.oauthClientId != null && incoming.oauthClientId != existing.oauthClientId
+        val invalidate = changedUser || changedServer || changedClient
         Credentials(
             apiKey = incoming.apiKey ?: existing.apiKey,
             username = incoming.username ?: existing.username,
-            password = incoming.password ?: existing.password,
+            password = incoming.password ?: existing.password.takeUnless { changedUser || changedServer },
             oauthClientId = incoming.oauthClientId ?: existing.oauthClientId,
-            oauthState = incoming.oauthState ?: existing.oauthState,
+            oauthState = incoming.oauthState ?: existing.oauthState.takeUnless { invalidate || incoming.importedOutlookSession != null },
             totpSecret = incoming.totpSecret ?: existing.totpSecret,
             channelAccessToken = incoming.channelAccessToken ?: existing.channelAccessToken,
             channelRefreshToken = incoming.channelRefreshToken ?: existing.channelRefreshToken,
@@ -158,7 +162,7 @@ internal fun mergeCredentials(existing: Credentials?, incoming: Credentials): Cr
             channelRegion = incoming.channelRegion ?: existing.channelRegion,
             customMail = incoming.customMail ?: existing.customMail,
             importedOutlookSession = incoming.importedOutlookSession ?: existing.importedOutlookSession?.takeIf {
-                (incoming.oauthClientId == null || incoming.oauthClientId == existing.oauthClientId) &&
+                !invalidate && incoming.oauthState == null &&
                     (incoming.username == null || incoming.username.equals(existing.username, ignoreCase = true))
             },
         )

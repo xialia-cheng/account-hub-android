@@ -54,13 +54,15 @@ class BillingMigrationTest {
                     """.trimIndent(),
                 )
             }
-            migrations.runMigrationsAndValidate(name, 2, true).close()
+            migrations.runMigrationsAndValidate(name, 3, true).close()
 
             val database = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
             try {
                 val repository = RoomAccountRepository(database)
                 val old = requireNotNull(repository.find("legacy"))
                 assertNull(old.customBillingProbe)
+                assertEquals(0L, old.createdAt)
+                assertEquals(0L, old.lastUsedAt)
                 assertEquals("keep note", old.customNote)
                 assertEquals("model", old.modelAliases["alias"])
                 assertEquals(57, old.quotas.single().percent)

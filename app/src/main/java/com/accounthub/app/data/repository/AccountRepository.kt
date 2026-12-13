@@ -70,22 +70,54 @@ internal class RoomAccountRepository(
         .map { rows -> rows.map { it.toDomain() } }
         .flowOn(Dispatchers.IO)
 
-    override val credentialPresence: Flow<Map<String, Boolean>> = observedRows
+    suspend fun touch(id: String) = accountsDao.touch(id, System.currentTimeMillis())
+
+    suspend fun move(ids: List<String>, group: String) = database.withTransaction {
+        ids.chunked(500).forEach { accountsDao.move(it, group.trim()) }
+    }
+
+    internal class Access(
+        val present: Boolean,
+        val expiry: Long?,
+        val mail: com.accounthub.app.domain.mail.EffectiveMailConfig?,
+        val totp: Boolean,
+    )
+
+    private val summaries = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Access>>()
+
+    val access = observedRows
         .map { rows ->
+            summaries.keys.retainAll(rows.mapTo(hashSetOf()) { it.id })
             rows.associate { row ->
-                val present = runCatching {
-                    val credentials = decodeCredentials(row.credentialsJson)
-                    if (Channel.of(row.presetId) != null) {
-                        !credentials.channelAccessToken.isNullOrBlank() &&
-                            credentials.channelExpiresAt?.let { it > System.currentTimeMillis() } != false
+                val key = row.authType + ":" + row.presetId + ":" + row.credentialsJson
+                val cached = summaries[row.id]?.takeIf { it.first == key }?.second
+                val access = cached ?: run {
+                    val creds = runCatching { decodeCredentials(row.credentialsJson) }.getOrNull()
+                    val channel = Channel.of(row.presetId) != null
+                    val mail = if (row.category == Category.EMAIL.name) {
+                        com.accounthub.app.domain.mail.resolveMail(row.toDomain().authType, creds, null)
                     } else {
-                        credentials.hasAnySecret()
+                        null
                     }
-                }.getOrDefault(false)
-                row.id to present
+                    Access(
+                        when {
+                            channel -> !creds?.channelAccessToken.isNullOrBlank()
+                            mail != null -> mail.authorized
+                            else -> creds?.hasAnySecret() == true
+                        },
+                        if (channel) creds?.channelExpiresAt else null,
+                        mail,
+                        !creds?.totpSecret.isNullOrBlank(),
+                    ).also { summaries[row.id] = key to it }
+                }
+                row.id to access
             }
         }
         .flowOn(Dispatchers.IO)
+
+    override val credentialPresence = access.map { map ->
+        map.mapValues { (_, access) -> access.present && access.expiry?.let { it > System.currentTimeMillis() } != false }
+    }
 
     override fun logs(limit: Int) = logsDao.observe(limit.coerceIn(1, 1000)).map { rows ->
         rows.map { row ->
@@ -112,6 +144,21 @@ internal class RoomAccountRepository(
             val username = runCatching { decodeCredentials(row.credentialsJson).username }.getOrNull()
             mailboxAddressKey(username)?.let(::add)
         }
+    }
+
+    internal suspend fun updateMailboxDetails(row: com.accounthub.app.domain.mail.MailboxImportRow): Boolean = database.withTransaction {
+        val key = requireNotNull(mailboxAddressKey(row.address))
+        val existing = accountsDao.mailboxAccounts().singleOrNull {
+            runCatching { mailboxAddressKey(decodeCredentials(it.credentialsJson).username) }.getOrNull() == key
+        } ?: return@withTransaction false
+        accountsDao.upsert(
+            existing.copy(
+                title = row.displayName.ifBlank { existing.title },
+                customGroup = row.group.ifBlank { existing.customGroup },
+                customNote = row.note.ifBlank { existing.customNote },
+            ),
+        )
+        true
     }
 
     suspend fun addMailboxBatch(entries: List<Pair<Account, Credentials>>): Set<String> = database.withTransaction {
@@ -184,12 +231,26 @@ internal class RoomAccountRepository(
                 }
             }
         }
+        val changedMailbox = current != null && account.category == Category.EMAIL &&
+            (current.authType != account.authType.name || current.presetId != account.presetId)
+        if (changedMailbox && existingCreds == null) error("凭证读取失败，已取消修改")
+        val previous = if (changedMailbox) {
+            Credentials(username = existingCreds?.username, customMail = existingCreds?.customMail?.takeIf { current?.presetId == account.presetId })
+        } else {
+            existingCreds
+        }
         val nextCredentialsJson = when {
-            credentials != null -> encodeCredentials(mergeCredentials(existingCreds, credentials))
+            credentials != null -> encodeCredentials(mergeCredentials(previous, credentials))
+            changedMailbox -> encodeCredentials(requireNotNull(previous))
             current != null -> current.credentialsJson
             else -> encodeCredentials(Credentials())
         }
-        accountsDao.upsert(stored.toEntity(nextCredentialsJson))
+        accountsDao.upsert(
+            stored.toEntity(nextCredentialsJson).copy(
+                createdAt = current?.createdAt ?: System.currentTimeMillis(),
+                lastUsedAt = current?.lastUsedAt ?: 0,
+            ),
+        )
     }
 
     override suspend fun replaceCredentials(id: String, expected: Credentials, replacement: Credentials): Boolean =
@@ -244,6 +305,7 @@ internal class RoomAccountRepository(
 
     override suspend fun log(log: RelayLog) {
         database.withTransaction {
+            if (log.statusCode in 200..299) accountsDao.touch(log.accountId, log.timestamp)
             logsDao.insert(
                 RequestLogEntity(
                     log.traceId, log.timestamp, log.route, log.requestedAlias, log.resolvedModel,
@@ -291,6 +353,8 @@ private fun AccountEntity.toDomain() = Account(
     customGroup = customGroup,
     popularityRank = popularityRank,
     lastCheckedAt = lastCheckedAt,
+    createdAt = createdAt,
+    lastUsedAt = lastUsedAt,
     relayEnabled = relayEnabled,
     poolIds = decodeOrDefault(poolIdsJson, setOf("default")).filter(String::isNotBlank).toSet().ifEmpty { setOf("default") },
     enabledRoutes = decodeOrDefault(enabledRoutesJson, emptySet()),

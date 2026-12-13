@@ -33,6 +33,7 @@ internal data class ColumnRule(
 }
 
 internal data class ImportOptions(
+    val domains: Map<String, Pair<String, com.accounthub.app.data.preset.MailPreset?>> = emptyMap(),
     val separator: String = "",
     val header: Boolean = false,
     val single: Boolean = false,
@@ -49,6 +50,8 @@ private class Record(val start: Int, val end: Int, val raw: String, val invalid:
 
 private val looksPrivate = Regex("(?i)(?:[a-z2-7]{16,}={0,6}|[a-z0-9._~+/=-]{32,})")
 private val delimiters = listOf("----", "--", "\t", "|", ",", ";")
+private val privateHeader = Regex("(?i)pass(word|wd)?|pwd|otp|2fa|token|secret|密钥|密码|验证码|授权码|口令|令牌|api[ _-]?key")
+
 private val safeHeaders = setOf(
     "email", "mail", "address", "邮箱", "邮箱地址", "name", "名称", "姓名", "分组", "group",
     "note", "备注", "服务商", "provider", "password", "密码", "token", "2fa", "secret", "密钥",
@@ -131,6 +134,23 @@ private class Cells(val sep: String, val fields: List<String>) {
 
 internal fun previewImport(input: String, existing: Set<String>, options: ImportOptions): List<MailboxImportRow> {
     require(input.length <= MAX_IMPORT_BYTES && input.toByteArray().size <= MAX_IMPORT_BYTES)
+    val source = input.removePrefix("\uFEFF").trimStart()
+    if (source.startsWith("[") || source.startsWith("{")) {
+        val root = kotlinx.serialization.json.Json.parseToJsonElement(source)
+        val items = root as? kotlinx.serialization.json.JsonArray ?: listOf(root)
+        require(items.size <= MAX_RECORDS)
+        val lines = items.joinToString("\n") { item ->
+            val value = if (item is kotlinx.serialization.json.JsonObject) {
+                item["email"] ?: item["address"] ?: item["username"]
+            } else {
+                item
+            }
+            (value as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf {
+                !it.startsWith("[") && !it.startsWith("{") && mailboxAddressKey(it) != null && it.none(Char::isWhitespace)
+            } ?: "?"
+        }
+        return previewImport(lines, existing, options.copy(single = true, header = false, selected = null))
+    }
     val single = options.selected?.key?.delimiter?.isEmpty() ?: options.single
     val forced = if (single) "" else options.selected?.key?.delimiter ?: options.separator
     val templates = options.templates.groupBy { it.key }
@@ -161,7 +181,14 @@ internal fun previewImport(input: String, existing: Set<String>, options: Import
         }
         if ((options.selected?.key?.header?.isNotEmpty() ?: options.header) && header.isEmpty()) {
             headerSep = forced.ifEmpty { delimiters.firstOrNull { it in raw }.orEmpty() }
-            header = columns(raw, headerSep)?.map { it.lowercase().takeIf(safeHeaders::contains) ?: "?" }
+            header = columns(raw, headerSep)?.map { name ->
+                val key = name.lowercase()
+                when {
+                    key in safeHeaders -> key
+                    privateHeader.containsMatchIn(key) -> "secret"
+                    else -> "?"
+                }
+            }
                 ?: error("header")
             continue
         }
@@ -213,7 +240,9 @@ internal fun previewImport(input: String, existing: Set<String>, options: Import
         }
         val base = parseMailboxLine(line, address, addressOnly = true)
         fun field(index: Int?): String = index?.let { cells.fields.getOrNull(it) }.orEmpty()
+        val assigned = options.domains[address.substringAfter('@').lowercase()]
         val provider = when {
+            assigned != null -> assigned.first
             rule != null && rule.service >= 0 -> options.providers.entries.firstOrNull {
                 it.key.equals(field(rule.service), true) || it.value.equals(field(rule.service), true) ||
                     (it.key == "google_workspace" && field(rule.service).lowercase() in setOf("google workspace", "谷歌企业邮箱"))
@@ -223,7 +252,7 @@ internal fun previewImport(input: String, existing: Set<String>, options: Import
         }
         val metadata = listOf(field(rule?.title), field(rule?.group), field(rule?.note))
         val error = when {
-            provider == null || (options.providers.isNotEmpty() && provider !in options.providers) -> "请选择邮箱服务商"
+            provider == null || (options.providers.isNotEmpty() && provider !in options.providers && assigned?.second == null) -> "请选择邮箱服务商"
             metadata.any { it.length > 256 || looksPrivate.matches(it) || '\n' in it || '@' in it } -> "名称、分组或备注异常，请忽略该列"
             listOf(rule?.title, rule?.group, rule?.note).any {
                 header.getOrNull(it ?: -1) in setOf("password", "密码", "token", "2fa", "secret", "密钥")
@@ -232,8 +261,8 @@ internal fun previewImport(input: String, existing: Set<String>, options: Import
         }
         rows.add(
             base.copy(
-                address = address, presetId = provider, issue = error, shape = key, end = record.end,
-                displayName = metadata[0], group = metadata[1], note = metadata[2], template = rule?.name,
+                address = address, server = assigned?.second, presetId = provider, issue = error, shape = key, end = record.end,
+                displayName = if (error == null) metadata[0] else "", group = if (error == null) metadata[1] else "", note = if (error == null) metadata[2] else "", template = rule?.name,
                 candidates = hints,
             ),
         )

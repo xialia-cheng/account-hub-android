@@ -44,6 +44,7 @@ sealed interface ChannelSignIn {
     data class Done(val expiresAtEpochMs: Long?, val verification: Verification) : ChannelSignIn
 
     sealed interface Verification {
+        data object Pending : Verification
         data object NeedsModel : Verification
         data object Checking : Verification
         data object Passed : Verification

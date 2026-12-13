@@ -30,7 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -65,9 +64,25 @@ internal fun readMailboxFile(stream: InputStream): String {
 
 private fun MailboxImportRow.location() = if (line == end) "第 $line 行" else "第 $line–$end 行"
 
+internal class ImportSession(val scope: kotlinx.coroutines.CoroutineScope, providers: Map<String, String>) {
+    val options = mutableStateOf(ImportOptions(providers = providers))
+    val input = mutableStateOf("")
+    val rows = mutableStateOf<List<MailboxImportRow>?>(null)
+    val outcomes = mutableStateMapOf<Int, MailboxImportOutcome>()
+    val selected = mutableStateOf(emptySet<Int>())
+    val filter = mutableStateOf("全部")
+    val provider = mutableStateOf("")
+    val busy = mutableStateOf(false)
+    val started = mutableStateOf(false)
+    val error = mutableStateOf<String?>(null)
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MailboxImportSheet(
+    session: ImportSession,
+    updateDetails: suspend (MailboxImportRow) -> Boolean,
+    lookup: suspend (String) -> com.accounthub.app.domain.adapter.MxDetectionResult?,
     onPreview: suspend (String, ImportOptions) -> List<MailboxImportRow>,
     providers: Map<String, String>,
     onBatch: suspend (List<MailboxImportRow>) -> List<MailboxImportOutcome>,
@@ -77,22 +92,21 @@ internal fun MailboxImportSheet(
     onManualAdd: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     val clipboard = remember { context.getSystemService(ClipboardManager::class.java) }
     val store = remember { ImportTemplateStore(context) }
     var templates by remember { mutableStateOf(store.load()) }
-    var options by remember { mutableStateOf(ImportOptions(providers = providers)) }
-    var input by remember { mutableStateOf("") }
-    var rows by remember { mutableStateOf<List<MailboxImportRow>?>(null) }
-    val outcomes = remember { mutableStateMapOf<Int, MailboxImportOutcome>() }
-    var selected by remember { mutableStateOf(emptySet<Int>()) }
-    var filter by remember { mutableStateOf("全部") }
-    var provider by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var options by session.options
+    var input by session.input
+    var rows by session.rows
+    val outcomes = session.outcomes
+    var selected by session.selected
+    var filter by session.filter
+    var provider by session.provider
+    var busy by session.busy
+    var started by session.started
+    var error by session.error
     var manual by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var mapping by remember { mutableStateOf<ColumnRule?>(null) }
@@ -109,7 +123,7 @@ internal fun MailboxImportSheet(
         busy = true
         error = null
         focus.clearFocus()
-        scope.launch {
+        session.scope.launch {
             try {
                 val result = runSuspendCatching { onPreview(source, if (refresh) next else next.copy(templates = templates)) }.getOrElse {
                     error = "读取失败。请检查 UTF-8 编码、表头及上限（5 MB、10,000 条）"
@@ -136,7 +150,7 @@ internal fun MailboxImportSheet(
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             busy = true
-            scope.launch {
+            session.scope.launch {
                 val source = runSuspendCatching {
                     withContext(Dispatchers.IO) {
                         requireNotNull(context.contentResolver.openInputStream(uri)).use(::readMailboxFile)
@@ -154,7 +168,7 @@ internal fun MailboxImportSheet(
         input = ""
         filter = "全部"
         provider = ""
-        scope.launch {
+        session.scope.launch {
             try {
                 val (plain, authorized) = batch.partition { it.refreshToken == null }
                 for (chunk in plain.chunked(500)) {
@@ -175,6 +189,36 @@ internal fun MailboxImportSheet(
             } finally {
                 busy = false
             }
+        }
+    }
+    var update by remember { mutableStateOf<MailboxImportRow?>(null) }
+    update?.let { row ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { update = null },
+            title = { Text("更新已有邮箱资料？") },
+            text = { Text(listOf(row.address, row.displayName, row.group, row.note).filterNot { it.isNullOrBlank() }.joinToString("\n") + "\n仅覆盖非空名称、分组和备注，保留授权与服务器。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    update = null
+                    busy = true
+                    session.scope.launch {
+                        try {
+                            val ok = runSuspendCatching { updateDetails(row) }.getOrDefault(false)
+                            error = if (ok) "资料已更新" else "无法唯一匹配已有地址，请单独编辑"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }) { Text("确认更新") }
+            },
+            dismissButton = { TextButton(onClick = { update = null }) { Text("取消") } },
+        )
+    }
+    var domain by remember { mutableStateOf<String?>(null) }
+    domain?.let { key ->
+        DomainDialog(key, providers, lookup, { domain = null }) { id, server ->
+            domain = null
+            preview(input, options.copy(domains = options.domains + (key to (id to server))), true)
         }
     }
     repair?.let { line ->
@@ -229,14 +273,14 @@ internal fun MailboxImportSheet(
             }
             if (rows == null) {
                 item {
-                    Text("添加已有邮箱。粘贴名单或选择 TXT、CSV、TSV，先在本机预览，再确认添加。")
+                    Text("添加已有邮箱。粘贴名单或选择 TXT、CSV、TSV 或 JSON 地址列表，先在本机预览，再确认添加。")
                     FlowRow {
                         Button(enabled = !busy, onClick = {
                             val text = clipboard?.primaryClip?.getItemAt(0)?.text
                             if (text.isNullOrBlank()) error = "剪贴板中没有文本" else preview(text.toString())
                         }) { Text("粘贴并预览") }
                         TextButton(enabled = !busy, onClick = {
-                            file.launch(arrayOf("text/*", "application/octet-stream", "application/vnd.ms-excel"))
+                            file.launch(arrayOf("text/*", "application/json", "application/octet-stream", "application/vnd.ms-excel"))
                         }) { Text("选择文件") }
                         TextButton(enabled = !busy, onClick = { manual = !manual }) { Text("手动输入") }
                     }
@@ -363,7 +407,7 @@ internal fun MailboxImportSheet(
                             TextButton(onClick = {
                                 rows = null
                                 outcomes.clear()
-                                options = options.copy(overrides = emptyMap(), individual = emptyMap(), edits = emptyMap(), repairs = emptyMap())
+                                options = options.copy(domains = emptyMap(), overrides = emptyMap(), individual = emptyMap(), edits = emptyMap(), repairs = emptyMap())
                                 started = false
                             }) { Text(if (started) "导入另一批" else "调整格式") }
                             if (batch.any(::failed)) {
@@ -416,8 +460,14 @@ internal fun MailboxImportSheet(
                                 ?: templates.find { it.name == row.template && it.key == shape } ?: ColumnRule(shape)
                         }) { Text("列与服务商") }
                     }
+                    if (!busy && !started && shape != null && row.address != null && !row.duplicate && row.refreshToken == null) {
+                        TextButton(onClick = { domain = row.address.substringAfter('@').lowercase() }) { Text("配置域名") }
+                    }
                     if (!busy && !started && (shape == null || shape.emails.isEmpty()) && (row.issue != null || row.line in options.repairs)) {
                         TextButton(onClick = { repair = row.line }) { Text("改为仅添加地址") }
+                    }
+                    if (!busy && !started && row.issue == "已存在，跳过" && listOf(row.displayName, row.group, row.note).any { it.isNotBlank() }) {
+                        TextButton(onClick = { update = row }) { Text("更新资料") }
                     }
                     if (!busy && result != null) {
                         val account = result.account
@@ -438,4 +488,73 @@ internal fun MailboxImportSheet(
             }
         }
     }
+}
+
+@Composable
+private fun DomainDialog(
+    domain: String,
+    providers: Map<String, String>,
+    lookup: suspend (String) -> com.accounthub.app.domain.adapter.MxDetectionResult?,
+    close: () -> Unit,
+    apply: (String, com.accounthub.app.data.preset.MailPreset?) -> Unit,
+) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var id by remember(domain) { mutableStateOf("custom-mail") }
+    var message by remember(domain) { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var imap by remember { mutableStateOf("") }
+    var smtp by remember { mutableStateOf("") }
+    var incoming by remember { mutableStateOf("993") }
+    var outgoing by remember { mutableStateOf("465") }
+    var startTls by remember { mutableStateOf(false) }
+    fun valid(host: String) = host.length <= 253 && '.' in host && host.split('.').all {
+        it.matches(Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"))
+    }
+    val custom = id == "custom-mail"
+    val ready = !custom || (valid(imap) && valid(smtp) && incoming.toIntOrNull() in 1..65535 && outgoing.toIntOrNull() in 1..65535)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = close,
+        title = { Text("配置 @$domain") },
+        text = {
+            LazyColumn {
+                item {
+                    Text("应用于本次预览中该域名的普通地址。请向邮箱管理员核对服务器。")
+                    TextButton(enabled = !loading, onClick = {
+                        loading = true
+                        scope.launch {
+                            val result = runSuspendCatching { lookup(domain) }.getOrNull()
+                            message = when {
+                                result == null -> "查询失败，请手动选择"
+                                result.forwardingOnly -> "可能仅支持转发，请核对实际收件服务"
+                                result.presetId in providers -> {
+                                    id = result.presetId
+                                    "建议使用 ${providers[id]}，请确认"
+                                }
+                                else -> "未识别服务商，请手动填写"
+                            }
+                            loading = false
+                        }
+                    }) { Text(if (loading) "查询中…" else "查询 MX（仅发送域名）") }
+                    if (message.isNotBlank()) Text(message)
+                    ImportChoice("服务商", providers + ("custom-mail" to "自定义服务器"), id) { id = it }
+                    if (custom) {
+                        OutlinedTextField(imap, { imap = it.trim() }, label = { Text("IMAP 主机（TLS）") }, singleLine = true)
+                        OutlinedTextField(incoming, { incoming = it }, label = { Text("收件端口") }, singleLine = true)
+                        OutlinedTextField(smtp, { smtp = it.trim() }, label = { Text("SMTP 主机") }, singleLine = true)
+                        OutlinedTextField(outgoing, { outgoing = it }, label = { Text("发件端口") }, singleLine = true)
+                        Row {
+                            Checkbox(startTls, { startTls = it })
+                            Text("SMTP 使用 STARTTLS")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = ready && !loading, onClick = {
+                apply(id, if (custom) com.accounthub.app.data.preset.MailPreset(imap, smtp, incoming.toInt(), outgoing.toInt(), smtpStartTls = startTls) else null)
+            }) { Text("确认并预览") }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("取消") } },
+    )
 }

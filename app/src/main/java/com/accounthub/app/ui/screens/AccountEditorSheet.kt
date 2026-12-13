@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -126,6 +127,7 @@ fun AccountEditorSheet(
     onChannelVerify: (String) -> Unit = {},
     onChannelCode: (String, String) -> Unit = { _, _ -> },
     onChannelToken: (String, String) -> Unit = { _, _ -> },
+    existingMail: com.accounthub.app.domain.mail.EffectiveMailConfig? = null,
     onChannelRegion: (String, String?) -> Unit = { _, _ -> },
     onLoadChannelRegion: (String) -> Unit = {},
     onChannelCancel: (String) -> Unit = {},
@@ -274,6 +276,17 @@ fun AccountEditorSheet(
     var customSmtpHost by remember(editingAccount) { mutableStateOf("") }
     var customSmtpPort by remember(editingAccount) { mutableStateOf("465") }
     var customSmtpStartTls by remember(editingAccount) { mutableStateOf(false) }
+
+    LaunchedEffect(editingAccount?.id, existingMail) {
+        val server = existingMail?.server
+        if (server != null && selectedPreset?.mail == null && customImapHost.isBlank()) {
+            customImapHost = server.imapHost
+            customImapPort = server.imapPort.toString()
+            customSmtpHost = server.smtpHost
+            customSmtpPort = server.smtpPort.toString()
+            customSmtpStartTls = server.smtpStartTls
+        }
+    }
 
     fun dismissAndCleanup() {
         if (saving) return
@@ -650,7 +663,7 @@ fun AccountEditorSheet(
                             FilterChip(
                                 selected = activeAuthType == AuthType.OAUTH2,
                                 onClick = { selectedAuthType = AuthType.OAUTH2 },
-                                label = { Text("OAuth 2.0") },
+                                label = { Text(if (activePreset?.id == "outlook") "OAuth 2.0" else "自有 OAuth 客户端") },
                             )
                         }
                     }
